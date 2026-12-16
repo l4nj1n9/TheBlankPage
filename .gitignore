@@ -26,3 +26,8 @@ rustc-ice-*.txt
 # Local environment and runtime data
 .env
 /data/
+
+# Web build
+/web/node_modules/
+/static/author.js
+/static/author.css

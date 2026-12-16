@@ -10,6 +10,7 @@ pub fn router(config: &Config) -> Router {
     Router::new()
         .route("/", get(pages::home))
         .route("/health", get(health::health))
+        .route("/author", get(pages::author))
         .nest_service("/static", ServeDir::new(&config.static_dir))
 }
 
@@ -67,5 +68,28 @@ mod tests {
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains("The Blank Page"));
         assert!(body.contains("No live session at the moment."));
+    }
+
+    #[tokio::test]
+    async fn author_page_returns_html() {
+        let app = router(&test_config());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("Writing editor"));
+        assert!(body.contains("/static/author.js"));
     }
 }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Author - The Blank Page</title>
+    <link rel="stylesheet" href="/static/author.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/">The Blank Page</a>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="editor-meta" aria-label="Editor status">
+        <span>Words: <strong id="word-count">0</strong></span>
+        <span>Characters: <strong id="char-count">0</strong></span>
+        <span class="status" id="status">Loading editor…</span>
+      </div>
+
+      <div id="editor" aria-label="Writing editor"></div>
+
+      <div class="editor-actions">
+        <button type="button" id="export-log">Export event log (JSON)</button>
+        <button type="button" id="clear-draft">Clear local draft</button>
+        <span class="muted">Draft is saved locally in this browser (P1).</span>
+      </div>
+    </main>
+    <script src="/static/author.js"></script>
+  </body>
+</html>

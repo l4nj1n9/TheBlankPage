@@ -1,0 +1,15 @@
+{
+  "name": "the-blank-page-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/author.js --bundle --format=iife --target=es2020 --outfile=../static/author.js --minify && cp src/author.css ../static/author.css",
+    "build:dev": "esbuild src/author.js --bundle --format=iife --target=es2020 --outfile=../static/author.js --sourcemap && cp src/author.css ../static/author.css"
+  },
+  "dependencies": {
+    "@milkdown/kit": "^7.15.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

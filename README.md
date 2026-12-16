@@ -2,7 +2,7 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 2 — event engine). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
+> Status: early development (Phase 3 — author editor). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
 
 ## What it is (planned)
 
@@ -17,18 +17,34 @@ Implemented:
 
 - **Phase 1 — foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
 - **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
+- **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
 
-Not implemented yet: author editor, replay engine, live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
+Not implemented yet: replay engine, live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
 
 ## Development
 
-Prerequisites: Rust toolchain (cargo).
+Prerequisites: Rust toolchain (cargo), Node.js/npm (for web assets), and optionally [`just`](https://just.systems/).
+
+Build everything (web assets + Rust):
+
+```bash
+just build
+```
+
+Or manually:
+
+```bash
+cd web && npm ci && npm run build && cd ..
+cargo build
+```
+
+Run the app:
 
 ```bash
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default.
+The app listens on `http://127.0.0.1:3000` by default. The author editor is at `http://127.0.0.1:3000/author`.
 
 Useful checks:
 

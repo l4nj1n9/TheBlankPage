@@ -20,3 +20,18 @@ pub async fn home() -> Response {
         }
     }
 }
+
+#[derive(Template)]
+#[template(path = "author.html")]
+struct AuthorTemplate;
+
+pub async fn author() -> Response {
+    let template = AuthorTemplate;
+    match template.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(err) => {
+            tracing::error!(%err, "template render error");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}

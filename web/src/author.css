@@ -1,0 +1,118 @@
+/* Author editor page - minimal literary style */
+:root {
+  --paper: #f7f3ea;
+  --ink: #1f1d1a;
+  --muted: #5f5a54;
+  --line: #d8d1c6;
+  --max: 980px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.6;
+}
+
+.wrap {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--line);
+  padding: 1.25rem 0;
+}
+
+.brand {
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 1.1rem;
+  letter-spacing: 0.02em;
+}
+
+main { padding: 2rem 0 3rem; }
+
+.editor-meta {
+  display: flex;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.editor-meta .status { color: #5a6a52; }
+
+#editor {
+  min-height: 60vh;
+  padding: 1rem 0;
+  font-size: 1.125rem;
+  line-height: 1.8;
+}
+
+#editor .milkdown {
+  outline: none;
+}
+
+#editor .ProseMirror {
+  outline: none;
+  min-height: 55vh;
+  white-space: pre-wrap;
+}
+
+#editor .ProseMirror p {
+  margin: 0 0 1em;
+}
+
+#editor .ProseMirror h1,
+#editor .ProseMirror h2,
+#editor .ProseMirror h3 {
+  font-weight: 600;
+  line-height: 1.2;
+  margin: 1.2em 0 0.6em;
+}
+
+#editor .ProseMirror h1 { font-size: 2rem; margin-top: 0.2em; }
+#editor .ProseMirror h2 { font-size: 1.5rem; }
+#editor .ProseMirror h3 { font-size: 1.2rem; }
+
+#editor .ProseMirror blockquote {
+  margin: 1em 0;
+  padding: 0.1em 0 0.1em 1.1em;
+  border-left: 3px solid var(--line);
+  color: #3f3a35;
+}
+
+#editor .ProseMirror strong { font-weight: 700; }
+#editor .ProseMirror em { font-style: italic; }
+
+.editor-actions {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+button {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+}
+
+button:hover { background: #efe9dd; }
+
+.muted { color: var(--muted); }
