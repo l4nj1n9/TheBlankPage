@@ -1,0 +1,16 @@
+# Example Caddy configuration for production.
+# Caddy terminates TLS and reverse-proxies to The Blank Page application.
+#
+# How it works:
+# - The application serves plain HTTP (configure with HOST/PORT, default 127.0.0.1:3000).
+# - Caddy listens on :80/:443, manages TLS certificates, and forwards requests to the app.
+# - WebSocket connections (used for live sessions) are proxied transparently by Caddy.
+# - Caddy sets X-Forwarded-For, X-Forwarded-Host, and X-Forwarded-Proto automatically.
+#
+# Development: run the app directly (`cargo run`) without Caddy.
+# Production: run the app on a private/local address and expose it only through Caddy.
+
+theblankpage.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}

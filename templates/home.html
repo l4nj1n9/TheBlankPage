@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Literary writing as a live performance</p>
+  <h1>The Blank Page</h1>
+  <p class="lede">
+    Watch an author write in real time, follow the act of creation as it unfolds,
+    and revisit completed sessions through faithful replays.
+  </p>
+</section>
+
+<section class="status-grid" aria-label="Session status">
+  <article class="status-card">
+    <h2>Live now</h2>
+    <p class="muted">No live session at the moment.</p>
+  </article>
+  <article class="status-card">
+    <h2>Next session</h2>
+    <p class="muted">No session scheduled yet.</p>
+  </article>
+  <article class="status-card">
+    <h2>Recent sessions</h2>
+    <p class="muted">Completed sessions will appear here.</p>
+  </article>
+</section>
+{% endblock %}
