@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 use the_blank_page::config::Config;
+use the_blank_page::live::{AppState, LiveHub};
 use the_blank_page::{db, routes};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
@@ -36,7 +38,13 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let app = routes::router(&config).layer(TraceLayer::new_for_http());
+    let state = AppState {
+        db: pool.clone(),
+        hub: Arc::new(LiveHub::new()),
+        config: config.clone(),
+    };
+
+    let app = routes::router(&config, state).layer(TraceLayer::new_for_http());
 
     let addr: SocketAddr = config.socket_addr();
     let listener = match TcpListener::bind(addr).await {

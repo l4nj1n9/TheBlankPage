@@ -86,10 +86,19 @@ pub async fn read_events(
     pool: &SqlitePool,
     log_id: &str,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
+    read_events_from(pool, log_id, 0).await
+}
+
+pub async fn read_events_from(
+    pool: &SqlitePool,
+    log_id: &str,
+    from_seq: i64,
+) -> Result<Vec<EventEnvelope>, StoreError> {
     let rows = sqlx::query_as::<_, (i64, i64, String, String)>(
-        "SELECT seq, t_ms, kind, payload FROM event_log_events WHERE log_id = ?1 ORDER BY seq ASC",
+        "SELECT seq, t_ms, kind, payload FROM event_log_events WHERE log_id = ?1 AND seq >= ?2 ORDER BY seq ASC",
     )
     .bind(log_id)
+    .bind(from_seq)
     .fetch_all(pool)
     .await?;
 
@@ -118,7 +127,7 @@ pub async fn load_state(pool: &SqlitePool, log_id: &str) -> Result<DocumentState
     Ok(replay(&events)?)
 }
 
-async fn next_seq(pool: &SqlitePool, log_id: &str) -> Result<u64, StoreError> {
+pub async fn next_seq(pool: &SqlitePool, log_id: &str) -> Result<u64, StoreError> {
     let row = sqlx::query_as::<_, (Option<i64>,)>(
         "SELECT MAX(seq) FROM event_log_events WHERE log_id = ?1",
     )
@@ -160,7 +169,7 @@ fn parse_kind(s: &str) -> Option<EventKind> {
 mod tests {
     use super::*;
     use crate::db;
-    use crate::events::model::{EventKind, EventPayload};
+    use crate::events::model::EventPayload;
 
     async fn test_pool() -> SqlitePool {
         let pool = db::connect("sqlite::memory:").await.unwrap();

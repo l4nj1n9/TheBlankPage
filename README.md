@@ -2,7 +2,7 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 4 — replay engine). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
+> Status: early development (Phase 5 — live distribution). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
 
 ## What it is (planned)
 
@@ -19,8 +19,9 @@ Implemented:
 - **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
 - **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (text + cursor/selection moves, v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
 - **Phase 4 — replay engine (MVP)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
+- **Phase 5 — live distribution (MVP)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq` (no reload). Minimal `log_id=live` channel (no full session model yet).
 
-Not implemented yet: live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
+Not implemented yet: session lifecycle/UI, archives, calendar/mailing, auth.
 
 ## Development
 
@@ -45,7 +46,7 @@ Run the app:
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default. Author editor: `http://127.0.0.1:3000/author`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log exported from the editor).
+The app listens on `http://127.0.0.1:3000` by default. Author editor: `http://127.0.0.1:3000/author`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log exported from the editor, or click “Connect live” to follow `/ws/live`).
 
 Useful checks:
 

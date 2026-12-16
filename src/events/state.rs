@@ -213,7 +213,7 @@ fn adjust_offset(offset: u64, pos: u64, removed: u64, inserted: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::model::{EventEnvelope, EventKind, EventPayload};
+    use crate::events::model::{EventEnvelope, EventPayload};
 
     fn env(seq: u64, t_ms: u64, payload: EventPayload) -> EventEnvelope {
         EventEnvelope {

@@ -4,7 +4,9 @@
 # How it works:
 # - The application serves plain HTTP (configure with HOST/PORT, default 127.0.0.1:3000).
 # - Caddy listens on :80/:443, manages TLS certificates, and forwards requests to the app.
-# - WebSocket connections (used for live sessions) are proxied transparently by Caddy.
+# - WebSocket connections (used for live sessions, e.g. /ws/live) are proxied transparently
+#   by Caddy's reverse_proxy (HTTP Upgrade is forwarded automatically). No extra directive
+#   is required for WebSocket support.
 # - Caddy sets X-Forwarded-For, X-Forwarded-Host, and X-Forwarded-Proto automatically.
 #
 # Development: run the app directly (`cargo run`) without Caddy.

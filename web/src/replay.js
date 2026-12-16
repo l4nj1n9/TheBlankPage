@@ -259,6 +259,58 @@ async function main() {
     });
   }
 
+  const liveBtn = document.querySelector('#live');
+  let liveWs = null;
+  let liveEvents = [];
+  let liveLastSeq = -1;
+  let liveFollowing = true;
+
+  function connectLive() {
+    if (liveWs) { try { liveWs.close(); } catch {} }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/live?log_id=live`);
+    liveWs = ws;
+    ws.addEventListener('open', () => {
+      ws.send(JSON.stringify({ type: 'hello', role: 'spectator', last_seq: liveLastSeq }));
+      setStatus('Live connected. Waiting for events…');
+      if (liveBtn) liveBtn.textContent = 'Live (connected)';
+    });
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'event' && msg.event) {
+        const e = msg.event;
+        if (e.seq <= liveLastSeq) return;
+        liveEvents.push(e);
+        liveLastSeq = e.seq;
+        engine = new ReplayEngine(liveEvents, 200);
+        if (liveFollowing) {
+          currentTimeMs = engine.durationMs;
+          renderAtTime(currentTimeMs);
+          setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}).`);
+        } else {
+          syncControls();
+          setStatus(`Live updating: ${liveEvents.length} events.`);
+        }
+      } else if (msg.type === 'error') {
+        setStatus(`Live error: ${msg.message}`);
+      }
+    });
+    ws.addEventListener('close', () => {
+      if (liveWs === ws) liveWs = null;
+      if (liveBtn) liveBtn.textContent = 'Reconnect live';
+      setStatus('Live disconnected. Reconnecting…');
+      setTimeout(connectLive, 2000);
+    });
+  }
+
+  if (liveBtn) {
+    liveBtn.addEventListener('click', () => {
+      liveFollowing = true;
+      connectLive();
+    });
+  }
+
   if (speedBtn) {
     speedBtn.addEventListener('click', () => {
       speedIndex = (speedIndex + 1) % SPEEDS.length;

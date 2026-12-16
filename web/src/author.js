@@ -8,13 +8,8 @@ const STORAGE_KEY = 'the-blank-page:draft:v1';
 const LOG_FORMAT = 'the-blank-page.event-log';
 const LOG_VERSION = 1;
 
-function nowMs(startedAt) {
-  return Math.max(0, Date.now() - startedAt);
-}
-
-function utf16Len(str) {
-  return str.length;
-}
+function nowMs(startedAt) { return Math.max(0, Date.now() - startedAt); }
+function utf16Len(str) { return str.length; }
 
 function diffText(prev, next) {
   if (prev === next) return null;
@@ -24,32 +19,21 @@ function diffText(prev, next) {
   while (start < prevLen && start < nextLen && prev[start] === next[start]) start += 1;
   let prevEnd = prevLen;
   let nextEnd = nextLen;
-  while (prevEnd > start && nextEnd > start && prev[prevEnd - 1] === next[nextEnd - 1]) {
-    prevEnd -= 1;
-    nextEnd -= 1;
-  }
+  while (prevEnd > start && nextEnd > start && prev[prevEnd - 1] === next[nextEnd - 1]) { prevEnd -= 1; nextEnd -= 1; }
   return { start, end: prevEnd, inserted: next.slice(start, nextEnd) };
 }
 
-function makeEvent(seq, tMs, kind, payload) {
-  return { seq, t_ms: tMs, kind, payload };
-}
+function makeEvent(seq, tMs, kind, payload) { return { seq, t_ms: tMs, kind, payload }; }
 
 function textEventFromDiff(seq, tMs, diff) {
   const hasDelete = diff.end > diff.start;
   const hasInsert = diff.inserted.length > 0;
-  if (hasDelete && hasInsert) {
-    return makeEvent(seq, tMs, 'text_replace', { type: 'text_replace', start: diff.start, end: diff.end, text: diff.inserted });
-  }
-  if (hasDelete) {
-    return makeEvent(seq, tMs, 'text_delete', { type: 'text_delete', start: diff.start, end: diff.end });
-  }
+  if (hasDelete && hasInsert) return makeEvent(seq, tMs, 'text_replace', { type: 'text_replace', start: diff.start, end: diff.end, text: diff.inserted });
+  if (hasDelete) return makeEvent(seq, tMs, 'text_delete', { type: 'text_delete', start: diff.start, end: diff.end });
   return makeEvent(seq, tMs, 'text_insert', { type: 'text_insert', pos: diff.start, text: diff.inserted });
 }
 
-function cursorPosAfterDiff(diff) {
-  return diff.start + diff.inserted.length;
-}
+function cursorPosAfterDiff(diff) { return diff.start + diff.inserted.length; }
 
 function wordCount(text) {
   const trimmed = text.trim();
@@ -64,43 +48,28 @@ function loadDraft() {
     const data = JSON.parse(raw);
     if (!data || typeof data.markdown !== 'string' || !Array.isArray(data.events)) return null;
     return data;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function saveDraft(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    version: 1,
-    markdown: state.markdown,
-    events: state.events,
-    startedAt: state.startedAt,
-  }));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, markdown: state.markdown, events: state.events, startedAt: state.startedAt }));
 }
 
 function downloadJson(filename, obj) {
   const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
+  a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
 }
 
-// Map a ProseMirror document position to a Markdown UTF-16 offset (best-effort for
-// the supported subset: paragraphs, headings, blockquotes, bold, italic).
 function pmPosToMarkdownOffset(viewState, pmPos) {
   const doc = viewState.doc;
   const target = Math.max(0, Math.min(pmPos, doc.content.size));
   let mdOffset = 0;
   let pmOffset = 0;
   let done = false;
-
-  function addMd(n) { mdOffset += n; }
-  function addPm(n) { pmOffset += n; }
   function atTarget() { return pmOffset >= target; }
-
   function walkInline(node) {
     node.forEach((child) => {
       if (done) return;
@@ -110,57 +79,51 @@ function pmPosToMarkdownOffset(viewState, pmPos) {
         const hasEm = child.marks.some((m) => m.type.name === 'em' || m.type.name === 'italic');
         const open = (hasStrong ? '**' : '') + (hasEm ? '*' : '');
         const close = (hasEm ? '*' : '') + (hasStrong ? '**' : '');
-        addMd(open.length);
+        mdOffset += open.length;
         for (let i = 0; i < text.length; ) {
           if (atTarget()) { done = true; return; }
           const code = text.charCodeAt(i);
           const size = (code >= 0xD800 && code <= 0xDBFF) ? 2 : 1;
-          addMd(size);
-          addPm(size);
-          i += size;
+          mdOffset += size; pmOffset += size; i += size;
         }
-        addMd(close.length);
+        mdOffset += close.length;
         if (pmOffset === target) { done = true; }
-      } else if (child.isLeaf) {
-        if (atTarget()) { done = true; return; }
-        addPm(child.nodeSize);
       } else if (child.content) {
         walkInline(child);
+      } else if (child.isLeaf) {
+        if (atTarget()) { done = true; return; }
+        pmOffset += child.nodeSize;
       }
     });
   }
-
   let blockIndex = 0;
   doc.forEach((block) => {
     if (done) return;
-    if (blockIndex > 0) addMd(2); // paragraph separator
-    if (pmOffset < target) addPm(1); // open block
+    if (blockIndex > 0) mdOffset += 2;
+    if (pmOffset < target) pmOffset += 1;
     if (atTarget()) { done = true; return; }
-
     if (block.type.name === 'heading') {
       const level = block.attrs.level || 1;
-      addMd(level + 1); // "#... "
+      mdOffset += level + 1;
       walkInline(block);
     } else if (block.type.name === 'blockquote') {
       let innerFirst = true;
       block.forEach((inner) => {
         if (done) return;
-        if (!innerFirst) addMd(2);
-        addMd(2); // "> "
-        if (pmOffset < target) addPm(1);
+        if (!innerFirst) mdOffset += 2;
+        mdOffset += 2;
+        if (pmOffset < target) pmOffset += 1;
         if (atTarget()) { done = true; return; }
         walkInline(inner);
-        if (pmOffset < target) addPm(1);
+        if (pmOffset < target) pmOffset += 1;
         innerFirst = false;
       });
     } else {
       walkInline(block);
     }
-
-    if (pmOffset < target) addPm(1); // close block
+    if (pmOffset < target) pmOffset += 1;
     blockIndex += 1;
   });
-
   return mdOffset;
 }
 
@@ -185,34 +148,81 @@ async function main() {
     suppressSelectionEvents: false,
   };
 
+  let ws = null;
+  let wsReady = false;
+  const pendingAcks = [];
+
   function setStatus(text) { if (statusEl) statusEl.textContent = text; }
   function updateCounts() {
     if (wordsEl) wordsEl.textContent = String(wordCount(state.markdown));
     if (charsEl) charsEl.textContent = String(utf16Len(state.markdown));
   }
-  function pushEvent(kind, payload) {
+  function persist(statusText) {
+    saveDraft(state);
+    setStatus(statusText || (wsReady ? 'Draft saved locally. Live connected.' : 'Draft saved locally (offline).'));
+  }
+  function pushLocalEvent(kind, payload) {
     const event = makeEvent(state.seq, nowMs(state.startedAt), kind, payload);
     state.seq += 1;
     state.events.push(event);
     return event;
   }
-  function persist() {
-    saveDraft(state);
-    state.lastSaved = new Date();
-    setStatus('Draft saved locally.');
+  function recordAcked(seq, tMs, payload) {
+    const event = { seq, t_ms: tMs, kind: payload.type, payload };
+    state.events.push(event);
+    state.seq = Math.max(state.seq, seq + 1);
+    persist('Saved locally. Live connected.');
+  }
+  function emitPayload(payload) {
+    if (ws && wsReady && ws.readyState === WebSocket.OPEN) {
+      pendingAcks.push(payload);
+      ws.send(JSON.stringify({ type: 'author_event', payload }));
+      return;
+    }
+    pushLocalEvent(payload.type, payload);
+    persist('Draft saved locally (offline).');
+  }
+
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(`${proto}//${location.host}/ws/live?log_id=live`);
+    ws = socket;
+    socket.addEventListener('open', () => {
+      socket.send(JSON.stringify({ type: 'hello', role: 'author' }));
+      wsReady = true;
+      setStatus('Live connected.');
+    });
+    socket.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'ack') {
+        const payload = pendingAcks.shift();
+        if (payload) recordAcked(msg.seq, msg.t_ms, payload);
+      } else if (msg.type === 'error') {
+        setStatus(`Live error: ${msg.message}`);
+      }
+    });
+    socket.addEventListener('close', () => {
+      if (ws === socket) { ws = null; wsReady = false; }
+      // Keep pending payloads? For MVP, fall back by marking them local would be complex;
+      // leave queue (they were not acked) and reconnect.
+      setStatus('Live disconnected. Reconnecting…');
+      setTimeout(connectWs, 2000);
+    });
   }
 
   if (state.events.length === 0) {
-    pushEvent('session_start', { type: 'session_start' });
+    pushLocalEvent('session_start', { type: 'session_start' });
     if (state.markdown.length > 0) {
-      pushEvent('text_insert', { type: 'text_insert', pos: 0, text: state.markdown });
-      pushEvent('cursor_move', { type: 'cursor_move', pos: utf16Len(state.markdown) });
+      pushLocalEvent('text_insert', { type: 'text_insert', pos: 0, text: state.markdown });
+      pushLocalEvent('cursor_move', { type: 'cursor_move', pos: utf16Len(state.markdown) });
     }
-    persist();
+    persist('Draft saved locally.');
   }
 
   updateCounts();
   setStatus(restored ? 'Draft restored from this browser.' : 'Ready.');
+  connectWs();
 
   const editor = await Editor.make()
     .config((ctx) => {
@@ -220,56 +230,39 @@ async function main() {
       ctx.set(defaultValueCtx, state.markdown);
       ctx.get(listenerCtx)
         .markdownUpdated((_, markdown, prevMarkdown) => {
-          if (!state.ready) {
-            state.markdown = markdown;
-            updateCounts();
-            return;
-          }
+          if (!state.ready) { state.markdown = markdown; updateCounts(); return; }
           if (markdown === prevMarkdown) return;
           const diff = diffText(prevMarkdown, markdown);
           if (!diff) return;
-
           state.suppressSelectionEvents = true;
           const tMs = nowMs(state.startedAt);
-          const textEvent = textEventFromDiff(state.seq, tMs, diff);
-          state.seq += 1;
-          state.events.push(textEvent);
-
+          const textEvent = textEventFromDiff(state.seq, tMs, diff); // local shape for kind/payload
+          emitPayload(textEvent.payload);
           const cursorPos = cursorPosAfterDiff(diff);
-          pushEvent('cursor_move', { type: 'cursor_move', pos: cursorPos });
+          emitPayload({ type: 'cursor_move', pos: cursorPos });
           state.lastCursorPos = cursorPos;
           state.lastSelection = null;
-
           state.markdown = markdown;
           updateCounts();
-          persist();
         })
         .selectionUpdated((ctx2, selection) => {
           if (!state.ready) return;
-          if (state.suppressSelectionEvents) {
-            state.suppressSelectionEvents = false;
-            return;
-          }
+          if (state.suppressSelectionEvents) { state.suppressSelectionEvents = false; return; }
           try {
             const view = ctx2.get(editorViewCtx);
             const from = pmPosToMarkdownOffset(view.state, selection.from);
             const to = pmPosToMarkdownOffset(view.state, selection.to);
             if (from === to) {
               if (state.lastCursorPos === from && state.lastSelection === null) return;
-              pushEvent('cursor_move', { type: 'cursor_move', pos: from });
-              state.lastCursorPos = from;
-              state.lastSelection = null;
+              emitPayload({ type: 'cursor_move', pos: from });
+              state.lastCursorPos = from; state.lastSelection = null;
             } else {
               const key = `${from}:${to}`;
               if (state.lastSelection === key) return;
-              pushEvent('selection_set', { type: 'selection_set', start: from, end: to });
-              state.lastSelection = key;
-              state.lastCursorPos = to;
+              emitPayload({ type: 'selection_set', start: from, end: to });
+              state.lastSelection = key; state.lastCursorPos = to;
             }
-            persist();
-          } catch {
-            // Best-effort mapping; ignore selection events that cannot be mapped.
-          }
+          } catch { /* best-effort */ }
         });
     })
     .use(commonmark)
@@ -281,11 +274,7 @@ async function main() {
 
   if (exportBtn) {
     exportBtn.addEventListener('click', () => {
-      downloadJson('the-blank-page-event-log.json', {
-        format: LOG_FORMAT,
-        version: LOG_VERSION,
-        events: state.events,
-      });
+      downloadJson('the-blank-page-event-log.json', { format: LOG_FORMAT, version: LOG_VERSION, events: state.events });
       setStatus('Event log exported.');
     });
   }
@@ -293,14 +282,10 @@ async function main() {
   if (clearBtn) {
     clearBtn.addEventListener('click', async () => {
       localStorage.removeItem(STORAGE_KEY);
-      state.markdown = '';
-      state.events = [];
-      state.seq = 0;
-      state.startedAt = Date.now();
-      state.lastCursorPos = null;
-      state.lastSelection = null;
-      pushEvent('session_start', { type: 'session_start' });
-      persist();
+      state.markdown = ''; state.events = []; state.seq = 0; state.startedAt = Date.now();
+      state.lastCursorPos = null; state.lastSelection = null;
+      pushLocalEvent('session_start', { type: 'session_start' });
+      persist('Draft cleared locally.');
       updateCounts();
       await editor.destroy();
       window.location.reload();

@@ -2,39 +2,54 @@ pub mod health;
 pub mod pages;
 
 use crate::config::Config;
+use crate::live::{AppState, ws_handler};
 use axum::Router;
 use axum::routing::get;
 use tower_http::services::ServeDir;
 
-pub fn router(config: &Config) -> Router {
+pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::home))
         .route("/health", get(health::health))
         .route("/author", get(pages::author))
         .route("/replay", get(pages::replay))
+        .route("/ws/live", get(ws_handler))
         .nest_service("/static", ServeDir::new(&config.static_dir))
+        .with_state(state)
 }
 
 #[cfg(test)]
 mod tests {
     use super::router;
     use crate::config::Config;
+    use crate::db;
+    use crate::live::{AppState, LiveHub};
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
     use tower::ServiceExt;
 
-    fn test_config() -> Config {
-        Config {
+    async fn test_app() -> Router {
+        let config = Config {
             host: "127.0.0.1".to_string(),
             port: 3000,
             database_url: "sqlite::memory:".to_string(),
             static_dir: "static".into(),
-        }
+        };
+        let pool = db::connect(&config.database_url).await.unwrap();
+        db::migrate(&pool).await.unwrap();
+        let state = AppState {
+            db: pool,
+            hub: Arc::new(LiveHub::new()),
+            config: config.clone(),
+        };
+        router(&config, state)
     }
 
     #[tokio::test]
     async fn health_endpoint_returns_ok() {
-        let app = router(&test_config());
+        let app = test_app().await;
         let response = app
             .oneshot(
                 Request::builder()
@@ -55,7 +70,7 @@ mod tests {
 
     #[tokio::test]
     async fn home_page_returns_html() {
-        let app = router(&test_config());
+        let app = test_app().await;
         let response = app
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
@@ -73,7 +88,7 @@ mod tests {
 
     #[tokio::test]
     async fn author_page_returns_html() {
-        let app = router(&test_config());
+        let app = test_app().await;
         let response = app
             .oneshot(
                 Request::builder()
@@ -96,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn replay_page_returns_html() {
-        let app = router(&test_config());
+        let app = test_app().await;
         let response = app
             .oneshot(
                 Request::builder()
