@@ -17,7 +17,7 @@ Implemented:
 
 - **Phase 1 — foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
 - **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
-- **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
+- **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (text + cursor/selection moves, v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
 
 Not implemented yet: replay engine, live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
 
