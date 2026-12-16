@@ -31,3 +31,6 @@ rustc-ice-*.txt
 /web/node_modules/
 /static/author.js
 /static/author.css
+/static/replay.js
+/static/replay.css
+/static/latex.css

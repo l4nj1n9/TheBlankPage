@@ -1,0 +1,288 @@
+import { Editor, rootCtx, defaultValueCtx, editorViewCtx, parserCtx } from '@milkdown/kit/core';
+import { commonmark } from '@milkdown/kit/preset/commonmark';
+import { listener, listenerCtx } from '@milkdown/kit/plugin/listener';
+import { TextSelection } from '@milkdown/kit/prose/state';
+import '@milkdown/kit/prose/view/style/prosemirror.css';
+import { ReplayEngine, emptyState } from './replay-engine.js';
+
+const SPEEDS = [0.5, 1, 2, 4];
+
+function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
+
+function fmtTime(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function markdownOffsetToPmPos(doc, mdTarget) {
+  // Best-effort inverse of the editor mapping for supported subset.
+  let mdOffset = 0;
+  let pmOffset = 0;
+  let done = false;
+
+  function atTarget() { return mdOffset >= mdTarget; }
+
+  function walkInline(node) {
+    node.forEach((child) => {
+      if (done) return;
+      if (child.isText) {
+        const text = child.text || '';
+        const hasStrong = child.marks.some((m) => m.type.name === 'strong');
+        const hasEm = child.marks.some((m) => m.type.name === 'em' || m.type.name === 'italic');
+        const open = (hasStrong ? '**' : '') + (hasEm ? '*' : '');
+        const close = (hasEm ? '*' : '') + (hasStrong ? '**' : '');
+        // open
+        if (mdOffset + open.length > mdTarget) { done = true; return; }
+        mdOffset += open.length;
+        for (let i = 0; i < text.length; ) {
+          if (mdOffset >= mdTarget) { done = true; return; }
+          const code = text.charCodeAt(i);
+          const size = (code >= 0xD800 && code <= 0xDBFF) ? 2 : 1;
+          mdOffset += size;
+          pmOffset += size;
+          i += size;
+        }
+        if (mdOffset + close.length > mdTarget) { /* target inside close markers */ done = true; return; }
+        mdOffset += close.length;
+      } else if (child.isLeaf) {
+        if (mdOffset >= mdTarget) { done = true; return; }
+        pmOffset += child.nodeSize;
+      } else if (child.content) {
+        walkInline(child);
+      }
+    });
+  }
+
+  let blockIndex = 0;
+  doc.forEach((block) => {
+    if (done) return;
+    if (blockIndex > 0) {
+      if (mdOffset + 2 > mdTarget) { done = true; return; }
+      mdOffset += 2;
+    }
+    pmOffset += 1; // open block
+    if (mdOffset >= mdTarget) { done = true; return; }
+
+    if (block.type.name === 'heading') {
+      const level = block.attrs.level || 1;
+      const prefix = level + 1;
+      if (mdOffset + prefix > mdTarget) { done = true; return; }
+      mdOffset += prefix;
+      walkInline(block);
+    } else if (block.type.name === 'blockquote') {
+      let innerFirst = true;
+      block.forEach((inner) => {
+        if (done) return;
+        if (!innerFirst) {
+          if (mdOffset + 2 > mdTarget) { done = true; return; }
+          mdOffset += 2;
+        }
+        if (mdOffset + 2 > mdTarget) { done = true; return; }
+        mdOffset += 2; // "> "
+        pmOffset += 1;
+        if (mdOffset >= mdTarget) { done = true; return; }
+        walkInline(inner);
+        pmOffset += 1;
+        innerFirst = false;
+      });
+    } else {
+      walkInline(block);
+    }
+
+    pmOffset += 1; // close block
+    blockIndex += 1;
+  });
+
+  return clamp(pmOffset, 0, doc.content.size);
+}
+
+async function main() {
+  const root = document.querySelector('#viewer');
+  const fileInput = document.querySelector('#log-file');
+  const playBtn = document.querySelector('#play-pause');
+  const speedBtn = document.querySelector('#speed');
+  const timeline = document.querySelector('#timeline');
+  const timeLabel = document.querySelector('#time-label');
+  const statusEl = document.querySelector('#status');
+  if (!root) return;
+
+  let engine = null;
+  let playing = false;
+  let speedIndex = 1;
+  let currentTimeMs = 0;
+  let lastFrame = null;
+  let lastRenderedText = null;
+  let editor = null;
+  let ready = false;
+
+  function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
+  function setPlayLabel() { if (playBtn) playBtn.textContent = playing ? 'Pause' : 'Play'; }
+  function setSpeedLabel() { if (speedBtn) speedBtn.textContent = `${SPEEDS[speedIndex]}×`; }
+
+  function syncControls() {
+    const duration = engine ? engine.durationMs : 0;
+    if (timeline) {
+      timeline.max = String(duration);
+      timeline.value = String(currentTimeMs);
+      timeline.disabled = !engine;
+    }
+    if (timeLabel) timeLabel.textContent = `${fmtTime(currentTimeMs)} / ${fmtTime(duration)}`;
+    if (playBtn) playBtn.disabled = !engine;
+    if (speedBtn) speedBtn.disabled = !engine;
+  }
+
+  function setSelectionFromState(view, state) {
+    try {
+      const doc = view.state.doc;
+      const from = markdownOffsetToPmPos(doc, state.cursor);
+      const to = state.selection ? markdownOffsetToPmPos(doc, state.selection.end) : from;
+      const anchor = state.selection ? markdownOffsetToPmPos(doc, state.selection.start) : from;
+      const sel = TextSelection.create(doc, clamp(anchor, 0, doc.content.size), clamp(to, 0, doc.content.size));
+      const tr = view.state.tr.setSelection(sel);
+      view.dispatch(tr);
+    } catch {
+      // best-effort
+    }
+  }
+
+  function renderState(state) {
+    if (!editor || !ready) return;
+    if (state.text !== lastRenderedText) {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const parser = ctx.get(parserCtx);
+        const doc = parser(state.text || '') ;
+        if (!doc) return;
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
+        view.dispatch(tr);
+        lastRenderedText = state.text;
+        setSelectionFromState(view, state);
+      });
+    } else {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        setSelectionFromState(view, state);
+      });
+    }
+  }
+
+  function renderAtTime(ms) {
+    if (!engine) return;
+    currentTimeMs = clamp(ms, 0, engine.durationMs);
+    const idx = engine.indexAtTime(currentTimeMs);
+    const state = idx >= 0 ? engine.stateAt(idx) : emptyState();
+    renderState(state);
+    syncControls();
+  }
+
+  function tick(ts) {
+    if (!playing || !engine) return;
+    if (lastFrame == null) lastFrame = ts;
+    const delta = ts - lastFrame;
+    lastFrame = ts;
+    currentTimeMs = clamp(currentTimeMs + delta * SPEEDS[speedIndex], 0, engine.durationMs);
+    renderAtTime(currentTimeMs);
+    if (currentTimeMs >= engine.durationMs) {
+      playing = false;
+      setPlayLabel();
+      setStatus('End of replay.');
+      return;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function start() {
+    if (!engine) return;
+    if (currentTimeMs >= engine.durationMs) currentTimeMs = 0;
+    playing = true;
+    lastFrame = null;
+    setPlayLabel();
+    setStatus('Playing.');
+    requestAnimationFrame(tick);
+  }
+
+  function pause() {
+    playing = false;
+    lastFrame = null;
+    setPlayLabel();
+    setStatus('Paused.');
+  }
+
+  editor = await Editor.make()
+    .config((ctx) => {
+      ctx.set(rootCtx, root);
+      ctx.set(defaultValueCtx, '');
+      ctx.update(editorViewOptionsCtx, (prev) => ({
+        ...prev,
+        editable: () => false,
+      }));
+    })
+    .use(commonmark)
+    .create();
+
+  ready = true;
+  setStatus('Load an event log JSON to start replay.');
+  syncControls();
+
+  if (fileInput) {
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const log = JSON.parse(text);
+        if (log.format !== 'the-blank-page.event-log' || log.version !== 1) {
+          throw new Error('Unsupported log format/version');
+        }
+        engine = new ReplayEngine(log.events || [], 200);
+        currentTimeMs = 0;
+        lastRenderedText = null;
+        pause();
+        renderAtTime(0);
+        setStatus(`Loaded ${engine.events.length} events.`);
+      } catch (err) {
+        console.error(err);
+        engine = null;
+        pause();
+        setStatus(`Could not load log: ${err.message}`);
+        syncControls();
+      }
+    });
+  }
+
+  if (playBtn) {
+    playBtn.addEventListener('click', () => {
+      if (!engine) return;
+      if (playing) pause(); else start();
+    });
+  }
+
+  if (speedBtn) {
+    speedBtn.addEventListener('click', () => {
+      speedIndex = (speedIndex + 1) % SPEEDS.length;
+      setSpeedLabel();
+    });
+  }
+
+  if (timeline) {
+    timeline.addEventListener('input', () => {
+      if (!engine) return;
+      const wasPlaying = playing;
+      if (wasPlaying) pause();
+      renderAtTime(Number(timeline.value));
+      setStatus('Scrubbing.');
+      // remain paused after scrub; user can press play
+    });
+  }
+
+  setSpeedLabel();
+  setPlayLabel();
+}
+
+main().catch((err) => {
+  console.error(err);
+  const statusEl = document.querySelector('#status');
+  if (statusEl) statusEl.textContent = 'Replay failed to load.';
+});

@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/author.js --bundle --format=iife --target=es2020 --outfile=../static/author.js --minify && cp src/author.css ../static/author.css",
-    "build:dev": "esbuild src/author.js --bundle --format=iife --target=es2020 --outfile=../static/author.js --sourcemap && cp src/author.css ../static/author.css"
+    "build": "npm run build:author && npm run build:replay",
+    "build:author": "esbuild src/author.js --bundle --format=iife --target=es2020 --outfile=../static/author.js --minify && cp src/author.css ../static/author.css",
+    "build:replay": "esbuild src/replay.js --bundle --format=iife --target=es2020 --outfile=../static/replay.js --minify && cp src/replay.css ../static/replay.css && cp node_modules/latex.css/style.min.css ../static/latex.css",
+    "build:dev": "npm run build:author -- --sourcemap && npm run build:replay -- --sourcemap"
   },
   "dependencies": {
-    "@milkdown/kit": "^7.15.0"
+    "@milkdown/kit": "^7.15.0",
+    "latex.css": "^1.14.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

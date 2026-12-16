@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Replay - The Blank Page</title>
+    <link rel="stylesheet" href="/static/latex.css" />
+    <link rel="stylesheet" href="/static/replay.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/">The Blank Page</a>
+        <span class="page-label">Replay</span>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <div class="replay-controls" aria-label="Replay controls">
+        <div class="controls-row">
+          <label class="file-label">
+            Load event log
+            <input id="log-file" type="file" accept="application/json,.json" />
+          </label>
+          <button id="play-pause" type="button" disabled>Play</button>
+          <button id="speed" type="button" disabled>1×</button>
+          <span id="time-label" class="time-label">00:00 / 00:00</span>
+        </div>
+        <input id="timeline" class="timeline" type="range" min="0" max="0" value="0" step="10" disabled />
+        <p id="status" class="status">Loading replay engine…</p>
+      </div>
+
+      <article id="viewer" class="replay-viewer" aria-label="Replayed text"></article>
+    </main>
+    <script src="/static/replay.js"></script>
+  </body>
+</html>

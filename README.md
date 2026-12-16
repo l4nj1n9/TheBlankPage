@@ -2,7 +2,7 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 3 — author editor). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
+> Status: early development (Phase 4 — replay engine). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
 
 ## What it is (planned)
 
@@ -18,8 +18,9 @@ Implemented:
 - **Phase 1 — foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
 - **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
 - **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (text + cursor/selection moves, v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
+- **Phase 4 — replay engine (MVP)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
 
-Not implemented yet: replay engine, live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
+Not implemented yet: live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
 
 ## Development
 
@@ -44,7 +45,7 @@ Run the app:
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default. The author editor is at `http://127.0.0.1:3000/author`.
+The app listens on `http://127.0.0.1:3000` by default. Author editor: `http://127.0.0.1:3000/author`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log exported from the editor).
 
 Useful checks:
 
