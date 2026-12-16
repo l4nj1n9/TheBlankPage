@@ -2,7 +2,7 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 1 — technical foundation). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
+> Status: early development (Phase 2 — event engine). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
 
 ## What it is (planned)
 
@@ -13,15 +13,12 @@ A web-based writing performance platform where the act of writing becomes a live
 
 ## Current state
 
-Phase 1 foundation is in place:
+Implemented:
 
-- Rust/Axum server (Tokio) with Askama templates.
-- Public routes: `GET /` (home skeleton) and `GET /health`.
-- Static assets served from `/static/*`.
-- SQLite (SQLx) with migrations run at startup.
-- Environment-based configuration and graceful shutdown.
+- **Phase 1 — foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
+- **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
 
-Not implemented yet: sessions, event log/editor/replay, live WebSocket, auth, calendar/mailing.
+Not implemented yet: author editor, replay engine, live WebSocket, session lifecycle/UI, archives, calendar/mailing, auth.
 
 ## Development
 

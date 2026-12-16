@@ -1,9 +1,6 @@
-mod config;
-mod db;
-mod routes;
-
-use config::Config;
 use std::net::SocketAddr;
+use the_blank_page::config::Config;
+use the_blank_page::{db, routes};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
