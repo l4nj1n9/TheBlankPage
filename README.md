@@ -2,7 +2,7 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 5 — live distribution). See [SPECIFICATION.md](SPECIFICATION.md) for the functional and technical reference.
+> Status: early development (Phase 5 — live distribution). See [SPECIFICATION.md](SPECIFICATION.md) for the functional/technical reference and [ROADMAP.md](ROADMAP.md) for handoff/status/next steps.
 
 ## What it is (planned)
 
