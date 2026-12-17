@@ -138,6 +138,7 @@ enum ServerMsg {
     Ack { seq: u64, t_ms: u64 },
     Error { message: String },
     Spectators { count: usize },
+    HelloAck { last_seq: i64 },
 }
 
 pub async fn ws_handler(
@@ -283,6 +284,11 @@ async fn run_author(
 ) {
     let tx = state.hub.sender(&log_id).await;
     state.hub.mark_author_connected(&log_id).await;
+    let last_seq = crate::events::store::next_seq(&state.db, &log_id)
+        .await
+        .map(|n| n as i64 - 1)
+        .unwrap_or(-1);
+    let _ = send_json(&mut ws_tx, &ServerMsg::HelloAck { last_seq }).await;
 
     while let Some(msg) = ws_rx.next().await {
         let msg = match msg {

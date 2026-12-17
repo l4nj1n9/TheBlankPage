@@ -162,6 +162,7 @@ async function main() {
   let ws = null;
   let wsReady = false;
   const pendingAcks = [];
+  let syncedToServer = false;
 
   function setStatus(text) { if (statusEl) statusEl.textContent = text; }
   function updateTarget() {
@@ -227,6 +228,23 @@ async function main() {
     socket.addEventListener('message', (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'hello_ack') {
+        if (!syncedToServer && msg.last_seq < 0 && state.events.length > 0 && pendingAcks.length === 0) {
+          // Server empty: upload local bootstrap/events as authoritative sequence.
+          const toSend = state.events.map((e) => e.payload).filter(Boolean);
+          state.events = [];
+          state.seq = 0;
+          for (const p of toSend) {
+            pendingAcks.push(p);
+            socket.send(JSON.stringify({ type: 'author_event', payload: p }));
+          }
+          syncedToServer = true;
+          setStatus('Syncing local draft to server…');
+        } else if (msg.last_seq >= 0) {
+          syncedToServer = true;
+        }
+        return;
+      }
       if (msg.type === 'ack') {
         const payload = pendingAcks.shift();
         if (payload) recordAcked(msg.seq, msg.t_ms, payload);
