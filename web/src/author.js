@@ -4,7 +4,7 @@ import { history } from '@milkdown/kit/plugin/history';
 import { listener, listenerCtx } from '@milkdown/kit/plugin/listener';
 import '@milkdown/kit/prose/view/style/prosemirror.css';
 
-const STORAGE_KEY = 'the-blank-page:draft:v1';
+const STORAGE_PREFIX = 'the-blank-page:draft:v1';
 const LOG_FORMAT = 'the-blank-page.event-log';
 const LOG_VERSION = 1;
 
@@ -41,9 +41,9 @@ function wordCount(text) {
   return trimmed.split(/\s+/).length;
 }
 
-function loadDraft() {
+function loadDraft(storageKey) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
     const data = JSON.parse(raw);
     if (!data || typeof data.markdown !== 'string' || !Array.isArray(data.events)) return null;
@@ -146,8 +146,9 @@ async function main() {
   const endAt = root.dataset.endAt || '';
   const endMandatory = root.dataset.endMandatory === 'true';
   const showSpectatorCount = root.dataset.showSpectatorCount !== 'false';
+  const storageKey = `${STORAGE_PREFIX}:${logId}`;
 
-  const restored = loadDraft();
+  const restored = loadDraft(storageKey);
   const state = {
     markdown: restored ? restored.markdown : '',
     events: restored ? restored.events.slice() : [],
