@@ -109,7 +109,8 @@ Config (env vars, see `.env.example`): `HOST` (default `127.0.0.1`), `PORT` (`30
 
 ### Phase 6 — Session management (partially done)
 - Done (MVP start): session DB/model/store/routes, author session page, session-bound WS log_id, basic target/timer/spectator display.
-- Still TODO: automatic mandatory-end completion (server timer), disconnect grace/auto-complete rule (until planned end for bounded sessions; default timeout for unbounded), scheduled/waiting transitions by time, session list/home integration, final text persistence/export link, stronger reconnect/resync semantics.
+- Done (added): mandatory-end auto-complete tick, unbounded disconnect-grace auto-complete, session list/public page, dynamic homepage, final-text page with stored `final_text` on completion (fallback reconstruct).
+- Still TODO: scheduled/waiting transitions by time, config edit locking enforcement, stronger reconnect/resync semantics, richer public session/stats, publish/unpublish flag.
 - Decisions confirmed: no author pause; no `interrupted` status; one live session at a time; no a posteriori edit (unpublish/reuse instead); spectator count = current WS connections.
 
 ### Phase 7 — Archives and publication

@@ -252,20 +252,31 @@ pub async fn session_text_page(State(state): State<AppState>, Path(id): Path<Str
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let evs = match events::store::read_events(&state.db, &session.log_id).await {
-        Ok(e) => e,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-    let state_doc = match events::state::replay(&evs) {
-        Ok(s) => s,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT final_text FROM sessions WHERE id = ?1")
+            .bind(&session.id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    let text = if let Some(t) = stored {
+        t
+    } else {
+        let evs = match events::store::read_events(&state.db, &session.log_id).await {
+            Ok(e) => e,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+        match events::state::replay(&evs) {
+            Ok(s) => s.text,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
     };
     let tpl = SessionTextTemplate {
         title: "Final text",
         session_id: session.id,
         session_title: session.title,
         log_id: session.log_id,
-        text: state_doc.text,
+        text,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }

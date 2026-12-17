@@ -319,14 +319,35 @@ pub async fn recent_completed_sessions(
     rows.into_iter().map(row_to_session).collect()
 }
 
+async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, SessionError> {
+    let evs = crate::events::store::read_events(pool, log_id)
+        .await
+        .map_err(|e| SessionError::InvalidInput(e.to_string()))?;
+    let state = crate::events::state::replay(&evs)
+        .map_err(|e| SessionError::InvalidInput(e.to_string()))?;
+    Ok(state.text)
+}
 pub async fn complete_expired_sessions(pool: &SqlitePool) -> Result<u64, SessionError> {
     let now = now_rfc3339();
-    let res = sqlx::query(
-        "UPDATE sessions SET status='completed', actual_ended_at=?1, updated_at=?1 \
-         WHERE status='live' AND end_mandatory=1 AND end_at IS NOT NULL AND end_at <= ?1",
-    )
-    .bind(&now)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
+    let rows = sqlx::query("SELECT id, log_id FROM sessions WHERE status='live' AND end_mandatory=1 AND end_at IS NOT NULL AND end_at <= ?1")
+        .bind(&now)
+        .fetch_all(pool)
+        .await?;
+    let mut count = 0u64;
+    for row in rows {
+        use sqlx::Row;
+        let id: String = row.get("id");
+        let log_id: String = row.get("log_id");
+        let final_text = compute_final_text(pool, &log_id).await.unwrap_or_default();
+        let res = sqlx::query(
+            "UPDATE sessions SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='live' AND end_mandatory=1"
+        )
+        .bind(&now)
+        .bind(&final_text)
+        .bind(&id)
+        .execute(pool)
+        .await?;
+        count += res.rows_affected();
+    }
+    Ok(count)
 }
