@@ -73,6 +73,7 @@ struct AuthorSessionTemplate {
     session_id: String,
     title: String,
     status: String,
+    published: String,
     log_id: String,
     target_type: String,
     target_value: String,
@@ -95,6 +96,11 @@ pub async fn author_session_page(
         session_id: session.id,
         title: session.title,
         status: session.status.as_str().to_string(),
+        published: if session.published {
+            "yes".into()
+        } else {
+            "no".into()
+        },
         log_id: session.log_id,
         target_type: session
             .target_type
