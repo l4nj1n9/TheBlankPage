@@ -223,6 +223,8 @@ struct SessionTemplate {
     log_id: String,
     target: String,
     spectators: String,
+    word_count: String,
+    char_count: String,
 }
 
 pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -244,6 +246,27 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
     } else {
         "hidden".to_string()
     };
+    let text = {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT final_text FROM sessions WHERE id = ?1")
+                .bind(&session.id)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
+        if let Some(t) = stored {
+            t
+        } else {
+            let evs = events::store::read_events(&state.db, &session.log_id)
+                .await
+                .unwrap_or_default();
+            events::state::replay(&evs)
+                .map(|s| s.text)
+                .unwrap_or_default()
+        }
+    };
+    let words = text.split_whitespace().count();
+    let chars = text.chars().count();
     let tpl = SessionTemplate {
         title: "Session",
         session_id: session.id.clone(),
@@ -255,6 +278,8 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
         log_id: session.log_id,
         target,
         spectators,
+        word_count: words.to_string(),
+        char_count: chars.to_string(),
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
