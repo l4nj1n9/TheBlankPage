@@ -37,6 +37,8 @@
         <form method="post" action="/author/sessions/{{ session_id }}/end" style="display:inline"><button type="submit">End</button></form>
         <form method="post" action="/author/sessions/{{ session_id }}/publish" style="display:inline"><button type="submit">Publish</button></form>
         <form method="post" action="/author/sessions/{{ session_id }}/unpublish" style="display:inline"><button type="submit">Unpublish</button></form>
+        <a class="muted" href="/sessions/{{ session_id }}">Public page</a>
+        <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         <span class="muted">Session log: {{ log_id }}</span>
       </div>
     </main>
