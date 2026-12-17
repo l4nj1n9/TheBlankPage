@@ -175,6 +175,7 @@ pub struct SessionListItem {
     pub status: String,
     pub start_at: String,
     pub log_id: String,
+    pub published: String,
 }
 
 #[derive(Template)]
@@ -191,12 +192,18 @@ pub async fn sessions_page(State(state): State<AppState>) -> Response {
     };
     let items = sessions
         .into_iter()
+        .filter(|s| s.published)
         .map(|s| SessionListItem {
             id: s.id,
             title: s.title,
             status: s.status.as_str().to_string(),
             start_at: s.start_at.unwrap_or_default(),
             log_id: s.log_id,
+            published: if s.published {
+                "yes".into()
+            } else {
+                "no".into()
+            },
         })
         .collect();
     Html(
@@ -330,4 +337,42 @@ pub async fn session_text_page(State(state): State<AppState>, Path(id): Path<Str
         text,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
+}
+
+#[derive(Template)]
+#[template(path = "author_sessions.html")]
+struct AuthorSessionsTemplate {
+    title: &'static str,
+    sessions: Vec<SessionListItem>,
+}
+
+pub async fn author_sessions_page(State(state): State<AppState>) -> Response {
+    let sessions = match sessions_store::list_sessions(&state.db).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let items = sessions
+        .into_iter()
+        .map(|s| SessionListItem {
+            id: s.id,
+            title: s.title,
+            status: s.status.as_str().to_string(),
+            start_at: s.start_at.unwrap_or_default(),
+            log_id: s.log_id,
+            published: if s.published {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+        })
+        .collect();
+    Html(
+        AuthorSessionsTemplate {
+            title: "Author sessions",
+            sessions: items,
+        }
+        .render()
+        .unwrap_or_else(|_| "template error".into()),
+    )
+    .into_response()
 }
