@@ -317,6 +317,11 @@ async function main() {
     });
   }
 
+  if (params.get('log_id')) {
+    liveFollowing = true;
+    connectLive();
+  }
+
   if (speedBtn) {
     speedBtn.addEventListener('click', () => {
       speedIndex = (speedIndex + 1) % SPEEDS.length;
