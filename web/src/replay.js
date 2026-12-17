@@ -237,10 +237,10 @@ async function main() {
           throw new Error('Unsupported log format/version');
         }
         engine = new ReplayEngine(log.events || [], 200);
-        currentTimeMs = 0;
+        currentTimeMs = initialTms != null && !Number.isNaN(initialTms) ? clamp(initialTms, 0, engine.durationMs) : 0;
         lastRenderedText = null;
         pause();
-        renderAtTime(0);
+        renderAtTime(currentTimeMs);
         setStatus(`Loaded ${engine.events.length} events.`);
       } catch (err) {
         console.error(err);
@@ -266,6 +266,7 @@ async function main() {
   let liveFollowing = true;
   const params = new URLSearchParams(location.search);
   const logId = params.get('log_id') || 'live';
+  const initialTms = params.has('t_ms') ? Number(params.get('t_ms')) : null;
 
   function connectLive() {
     if (liveWs) { try { liveWs.close(); } catch {} }

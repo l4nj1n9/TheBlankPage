@@ -232,6 +232,8 @@ struct SessionTemplate {
     spectators: String,
     word_count: String,
     char_count: String,
+    duration: String,
+    event_count: String,
 }
 
 pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -274,6 +276,25 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
     };
     let words = text.split_whitespace().count();
     let chars = text.chars().count();
+    let event_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id = ?1")
+            .bind(&session.log_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0i64);
+    let duration = match (&session.actual_started_at, &session.actual_ended_at) {
+        (Some(s), Some(e)) => match (
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339),
+            time::OffsetDateTime::parse(e, &time::format_description::well_known::Rfc3339),
+        ) {
+            (Ok(a), Ok(b)) => {
+                let d = b - a;
+                format!("{} min {} s", d.whole_minutes(), d.whole_seconds() % 60)
+            }
+            _ => "".to_string(),
+        },
+        _ => "".to_string(),
+    };
     let tpl = SessionTemplate {
         title: "Session",
         session_id: session.id.clone(),
@@ -287,6 +308,8 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
         spectators,
         word_count: words.to_string(),
         char_count: chars.to_string(),
+        duration,
+        event_count: event_count.to_string(),
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
