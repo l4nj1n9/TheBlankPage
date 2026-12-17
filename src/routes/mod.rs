@@ -35,6 +35,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/sessions/{id}/waiting",
             axum::routing::post(sessions::waiting_session),
         )
+        .route(
+            "/author/sessions/{id}/publish",
+            axum::routing::post(sessions::publish_session),
+        )
+        .route(
+            "/author/sessions/{id}/unpublish",
+            axum::routing::post(sessions::unpublish_session),
+        )
         .route("/api/sessions/{id}", get(sessions::session_api))
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)

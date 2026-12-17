@@ -26,14 +26,19 @@ pub async fn home(State(state): State<AppState>) -> Response {
     let live = sessions_store::get_live_session(&state.db)
         .await
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|s| s.published);
     let next = sessions_store::next_scheduled_session(&state.db)
         .await
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|s| s.published);
     let recent = sessions_store::recent_completed_sessions(&state.db, 5)
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.published)
+        .collect::<Vec<_>>();
 
     let template = HomeTemplate {
         title: "The Blank Page",
