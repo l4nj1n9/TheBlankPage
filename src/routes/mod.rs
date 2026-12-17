@@ -16,7 +16,11 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))
         .route("/sessions/new", get(sessions::new_session_page))
-        .route("/sessions", axum::routing::post(sessions::create_session))
+        .route(
+            "/sessions",
+            get(sessions::sessions_page).post(sessions::create_session),
+        )
+        .route("/sessions/{id}", get(sessions::session_page))
         .route("/author/sessions/{id}", get(sessions::author_session_page))
         .route(
             "/author/sessions/{id}/start",

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Session</p>
+  <h1>{{ session_title }}</h1>
+  <p class="muted">Status: {{ status }}{% if start_at != "" %} · Start: {{ start_at }}{% endif %}{% if end_at != "" %} · End: {{ end_at }}{% endif %}</p>
+  {% if description != "" %}<p class="lede">{{ description }}</p>{% endif %}
+</section>
+<section class="status-grid">
+  <article class="status-card">
+    <h2>Replay</h2>
+    <p><a href="/replay?log_id={{ log_id }}">Open replay</a></p>
+  </article>
+  <article class="status-card">
+    <h2>Final text</h2>
+    <p class="muted">Final text view coming in a later phase.</p>
+  </article>
+  <article class="status-card">
+    <h2>Details</h2>
+    <p class="muted">Target: {{ target }}</p>
+    <p class="muted">Spectators: {{ spectators }}</p>
+  </article>
+</section>
+{% endblock %}

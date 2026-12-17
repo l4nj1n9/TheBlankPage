@@ -147,3 +147,88 @@ pub async fn session_api(State(state): State<AppState>, Path(id): Path<String>) 
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
+
+pub struct SessionListItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub start_at: String,
+    pub log_id: String,
+}
+
+#[derive(Template)]
+#[template(path = "sessions.html")]
+struct SessionsTemplate {
+    title: &'static str,
+    sessions: Vec<SessionListItem>,
+}
+
+pub async fn sessions_page(State(state): State<AppState>) -> Response {
+    let sessions = match sessions_store::list_sessions(&state.db).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let items = sessions
+        .into_iter()
+        .map(|s| SessionListItem {
+            id: s.id,
+            title: s.title,
+            status: s.status.as_str().to_string(),
+            start_at: s.start_at.unwrap_or_default(),
+            log_id: s.log_id,
+        })
+        .collect();
+    Html(
+        SessionsTemplate {
+            title: "Sessions",
+            sessions: items,
+        }
+        .render()
+        .unwrap_or_else(|_| "template error".into()),
+    )
+    .into_response()
+}
+
+#[derive(Template)]
+#[template(path = "session.html")]
+struct SessionTemplate {
+    title: &'static str,
+    session_title: String,
+    description: String,
+    status: String,
+    start_at: String,
+    end_at: String,
+    log_id: String,
+    target: String,
+    spectators: String,
+}
+
+pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let session = match sessions_store::get_session(&state.db, &id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let target = match (session.target_type, session.target_value) {
+        (Some(t), Some(v)) => format!("{} {}", v, t.as_str()),
+        _ => "None".to_string(),
+    };
+    let spectators = if session.show_spectator_count {
+        // real-time count is WS-only for now; show visibility setting
+        "live count on author/replay".to_string()
+    } else {
+        "hidden".to_string()
+    };
+    let tpl = SessionTemplate {
+        title: "Session",
+        session_title: session.title,
+        description: session.description,
+        status: session.status.as_str().to_string(),
+        start_at: session.start_at.unwrap_or_default(),
+        end_at: session.end_at.unwrap_or_default(),
+        log_id: session.log_id,
+        target,
+        spectators,
+    };
+    Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
+}
