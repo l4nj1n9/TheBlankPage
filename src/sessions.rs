@@ -111,6 +111,7 @@ pub struct CreateSessionInput {
     pub end_mandatory: Option<bool>,
     pub show_spectator_count: Option<bool>,
     pub scheduled: Option<bool>,
+    pub published: Option<bool>,
 }
 
 #[derive(Debug)]

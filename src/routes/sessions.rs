@@ -54,6 +54,7 @@ pub struct NewSessionForm {
     pub end_mandatory: Option<String>,
     pub show_spectator_count: Option<String>,
     pub scheduled: Option<String>,
+    pub published: Option<String>,
 }
 
 pub async fn create_session(
@@ -85,6 +86,7 @@ pub async fn create_session(
         end_mandatory: Some(form.end_mandatory.as_deref() == Some("true")),
         show_spectator_count: Some(form.show_spectator_count.as_deref() == Some("true")),
         scheduled: Some(form.scheduled.as_deref() == Some("true")),
+        published: Some(form.published.as_deref() == Some("true")),
     };
     match sessions_store::create_session(&state.db, input).await {
         Ok(session) => Redirect::to(&format!("/author/sessions/{}", session.id)).into_response(),

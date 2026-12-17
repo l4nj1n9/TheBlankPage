@@ -129,6 +129,7 @@ pub async fn create_session(
     let log_id = format!("session-{id}");
     let now = now_rfc3339();
     let show_spectator_count = input.show_spectator_count.unwrap_or(true);
+    let published = input.published.unwrap_or(true);
 
     sqlx::query(
         "INSERT INTO sessions (id,title,description,status,start_at,end_at,duration_seconds,target_type,target_value,end_mandatory,show_spectator_count,published,log_id,created_at,updated_at)
@@ -145,7 +146,7 @@ pub async fn create_session(
     .bind(target_value)
     .bind(if end_mandatory { 1i64 } else { 0i64 })
     .bind(if show_spectator_count { 1i64 } else { 0i64 })
-    .bind(0i64) // published (default false)
+    .bind(if published { 1i64 } else { 0i64 })
     .bind(&log_id)
     .bind(&now)
     .bind(&now)
@@ -414,13 +415,14 @@ mod tests {
                 end_mandatory: None,
                 show_spectator_count: None,
                 scheduled: None,
+                published: None,
             },
         )
         .await
         .unwrap();
         assert_eq!(s.title, "Test");
         assert_eq!(s.status, SessionStatus::Draft);
-        assert!(!s.published);
+        assert!(s.published); // default public
         assert!(s.end_at.is_none());
     }
 }
