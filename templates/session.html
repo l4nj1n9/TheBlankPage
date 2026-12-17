@@ -8,8 +8,12 @@
 </section>
 <section class="status-grid">
   <article class="status-card">
-    <h2>Replay</h2>
+    <h2>Replay / Live</h2>
+    {% if status == "live" %}
+    <p><a href="/replay?log_id={{ log_id }}">Join live</a></p>
+    {% else %}
     <p><a href="/replay?log_id={{ log_id }}">Open replay</a></p>
+    {% endif %}
   </article>
   <article class="status-card">
     <h2>Final text</h2>

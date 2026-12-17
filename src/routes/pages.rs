@@ -11,6 +11,7 @@ struct HomeTemplate {
     title: &'static str,
     live_title: String,
     live_id: String,
+    live_log_id: String,
     next_title: String,
     next_when: String,
     recent: Vec<RecentItem>,
@@ -44,6 +45,7 @@ pub async fn home(State(state): State<AppState>) -> Response {
         title: "The Blank Page",
         live_title: live.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
         live_id: live.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
+        live_log_id: live.as_ref().map(|s| s.log_id.clone()).unwrap_or_default(),
         next_title: next.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
         next_when: next
             .as_ref()

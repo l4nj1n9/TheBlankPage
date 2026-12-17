@@ -15,7 +15,7 @@
     <h2>Live now</h2>
     {% if live_id != "" %}
     <p><a href="/sessions/{{ live_id }}">{{ live_title }}</a></p>
-    <p class="muted"><a href="/replay?log_id={{ live_id }}">Join replay</a></p>
+    <p class="muted"><a href="/replay?log_id={{ live_log_id }}">Join live</a></p>
     {% else %}
     <p class="muted">No live session at the moment.</p>
     {% endif %}
