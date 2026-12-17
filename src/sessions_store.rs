@@ -145,6 +145,7 @@ pub async fn create_session(
     .bind(target_value)
     .bind(if end_mandatory { 1i64 } else { 0i64 })
     .bind(if show_spectator_count { 1i64 } else { 0i64 })
+    .bind(0i64) // published (default false)
     .bind(&log_id)
     .bind(&now)
     .bind(&now)
@@ -385,5 +386,41 @@ pub fn ensure_editable(status: SessionStatus) -> Result<(), SessionError> {
         SessionStatus::Live | SessionStatus::Completed => Err(SessionError::Conflict(
             "session config is locked after start".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn create_session_without_schedule() {
+        let pool = test_pool().await;
+        let s = create_session(
+            &pool,
+            CreateSessionInput {
+                title: "Test".into(),
+                description: None,
+                start_at: None,
+                duration_minutes: None,
+                target_type: None,
+                target_value: None,
+                end_mandatory: None,
+                show_spectator_count: None,
+                scheduled: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(s.title, "Test");
+        assert_eq!(s.status, SessionStatus::Draft);
+        assert!(!s.published);
+        assert!(s.end_at.is_none());
     }
 }
