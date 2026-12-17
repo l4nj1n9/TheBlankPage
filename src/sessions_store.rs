@@ -120,11 +120,8 @@ pub async fn create_session(
         ));
     }
     let status = if input.scheduled.unwrap_or(false) {
-        if start_at.is_some() {
-            SessionStatus::Scheduled
-        } else {
-            SessionStatus::Waiting
-        }
+        // Published to calendar => waiting (spectators can wait); author starts manually.
+        SessionStatus::Waiting
     } else {
         SessionStatus::Draft
     };
@@ -328,6 +325,17 @@ async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, S
         .map_err(|e| SessionError::InvalidInput(e.to_string()))?;
     Ok(state.text)
 }
+pub async fn promote_scheduled_to_waiting(pool: &SqlitePool) -> Result<u64, SessionError> {
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE sessions SET status='waiting', updated_at=?1 WHERE status='scheduled' AND (start_at IS NULL OR start_at <= ?1)"
+    )
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn complete_expired_sessions(pool: &SqlitePool) -> Result<u64, SessionError> {
     let now = now_rfc3339();
     let rows = sqlx::query("SELECT id, log_id FROM sessions WHERE status='live' AND end_mandatory=1 AND end_at IS NOT NULL AND end_at <= ?1")

@@ -51,6 +51,7 @@ async fn main() {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             interval.tick().await;
+            let _ = the_blank_page::sessions_store::promote_scheduled_to_waiting(&tick_pool).await;
             match the_blank_page::sessions_store::complete_expired_sessions(&tick_pool).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(count = n, "auto-completed expired sessions"),
