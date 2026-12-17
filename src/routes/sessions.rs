@@ -149,6 +149,20 @@ pub async fn session_api(State(state): State<AppState>, Path(id): Path<String>) 
     }
 }
 
+pub async fn publish_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match sessions_store::set_published(&state.db, &id, true).await {
+        Ok(_) => Redirect::to(&format!("/author/sessions/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub async fn unpublish_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match sessions_store::set_published(&state.db, &id, false).await {
+        Ok(_) => Redirect::to(&format!("/author/sessions/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
 pub struct SessionListItem {
     pub id: String,
     pub title: String,
@@ -211,6 +225,9 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    if !session.published {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     let target = match (session.target_type, session.target_value) {
         (Some(t), Some(v)) => format!("{} {}", v, t.as_str()),
         _ => "None".to_string(),
@@ -252,6 +269,9 @@ pub async fn session_text_page(State(state): State<AppState>, Path(id): Path<Str
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    if !session.published {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     let stored: Option<String> =
         sqlx::query_scalar("SELECT final_text FROM sessions WHERE id = ?1")
             .bind(&session.id)

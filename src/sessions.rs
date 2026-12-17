@@ -92,6 +92,7 @@ pub struct Session {
     pub target_value: Option<i64>,
     pub end_mandatory: bool,
     pub show_spectator_count: bool,
+    pub published: bool,
     pub log_id: String,
     pub actual_started_at: Option<String>,
     pub actual_ended_at: Option<String>,

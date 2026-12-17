@@ -59,6 +59,7 @@ fn row_to_session(row: sqlx::sqlite::SqliteRow) -> Result<Session, SessionError>
         target_value: row.get("target_value"),
         end_mandatory: row.get::<i64, _>("end_mandatory") != 0,
         show_spectator_count: row.get::<i64, _>("show_spectator_count") != 0,
+        published: row.get::<i64, _>("published") != 0,
         log_id: row.get("log_id"),
         actual_started_at: row.get("actual_started_at"),
         actual_ended_at: row.get("actual_ended_at"),
@@ -133,8 +134,8 @@ pub async fn create_session(
     let show_spectator_count = input.show_spectator_count.unwrap_or(true);
 
     sqlx::query(
-        "INSERT INTO sessions (id,title,description,status,start_at,end_at,duration_seconds,target_type,target_value,end_mandatory,show_spectator_count,log_id,created_at,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+        "INSERT INTO sessions (id,title,description,status,start_at,end_at,duration_seconds,target_type,target_value,end_mandatory,show_spectator_count,published,log_id,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
     )
     .bind(&id)
     .bind(&title)
@@ -350,4 +351,22 @@ pub async fn complete_expired_sessions(pool: &SqlitePool) -> Result<u64, Session
         count += res.rows_affected();
     }
     Ok(count)
+}
+
+pub async fn set_published(
+    pool: &SqlitePool,
+    id: &str,
+    published: bool,
+) -> Result<Session, SessionError> {
+    let now = now_rfc3339();
+    let res = sqlx::query("UPDATE sessions SET published=?1, updated_at=?2 WHERE id=?3")
+        .bind(if published { 1i64 } else { 0i64 })
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(SessionError::NotFound);
+    }
+    get_session(pool, id).await?.ok_or(SessionError::NotFound)
 }
