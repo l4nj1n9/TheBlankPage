@@ -378,3 +378,12 @@ pub async fn set_published(
     }
     get_session(pool, id).await?.ok_or(SessionError::NotFound)
 }
+
+pub fn ensure_editable(status: SessionStatus) -> Result<(), SessionError> {
+    match status {
+        SessionStatus::Draft | SessionStatus::Scheduled | SessionStatus::Waiting => Ok(()),
+        SessionStatus::Live | SessionStatus::Completed => Err(SessionError::Conflict(
+            "session config is locked after start".into(),
+        )),
+    }
+}
