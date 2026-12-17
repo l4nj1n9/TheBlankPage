@@ -85,6 +85,35 @@ pub async fn author() -> Response {
 }
 
 #[derive(Template)]
+#[template(path = "author_dashboard.html")]
+struct AuthorDashboardTemplate {
+    title: &'static str,
+    live_id: String,
+    live_title: String,
+    live_log_id: String,
+}
+
+pub async fn author_dashboard(State(state): State<AppState>) -> Response {
+    let live = sessions_store::get_live_session(&state.db)
+        .await
+        .ok()
+        .flatten();
+    let tpl = AuthorDashboardTemplate {
+        title: "Author dashboard",
+        live_id: live.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
+        live_title: live.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
+        live_log_id: live.as_ref().map(|s| s.log_id.clone()).unwrap_or_default(),
+    };
+    match tpl.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(err) => {
+            tracing::error!(%err, "template render error");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[derive(Template)]
 #[template(path = "replay.html")]
 struct ReplayTemplate;
 

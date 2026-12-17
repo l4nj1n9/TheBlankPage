@@ -22,7 +22,7 @@ Implemented:
 - **Phase 5 — live distribution (MVP)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq` (no reload). Minimal `log_id=live` channel (no full session model yet).
 - **Phase 6 — session management (in progress)**: sessions table/model/state machine (`draft/scheduled/waiting/live/completed`), session creation + author session page, session-bound WS log, basic target/time/spectator indicators.
 
-Not implemented yet: auto end timers/disconnect grace, archives/homepage session wiring, calendar/mailing, auth.
+Not implemented yet: calendar/mailing, auth (author pages are currently unprotected — do not expose publicly), richer archives/stats.
 
 ## Development
 
@@ -47,7 +47,7 @@ Run the app:
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default. Author editor: `http://127.0.0.1:3000/author` (or session-bound `/author/sessions/{id}`). New session: `http://127.0.0.1:3000/sessions/new`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
+The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author` (create/list sessions). Session-bound editor: `/author/sessions/{id}`. New session: `http://127.0.0.1:3000/sessions/new`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
 
 Useful checks:
 

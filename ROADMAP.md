@@ -86,7 +86,7 @@ Config (env vars, see `.env.example`): `HOST` (default `127.0.0.1`), `PORT` (`30
 ### Phase 6 — session management (in progress)
 - Migration `migrations/0003_sessions.sql` (`sessions` table).
 - `src/sessions.rs`, `src/sessions_store.rs`: session model/status machine (`draft/scheduled/waiting/live/completed`, no `interrupted`), create/start/end/open-waiting, single-live-session enforcement.
-- Routes: `GET /sessions/new`, `GET/POST /sessions`, `GET /sessions/{id}`, `GET /author/sessions/{id}`, `POST /author/sessions/{id}/start|end|waiting`, `GET /api/sessions/{id}`.
+- Routes: `GET /author` (dashboard), `GET /author/editor` (legacy), `GET /author/sessions`, `GET /sessions/new`, `GET/POST /sessions`, `GET /sessions/{id}`, `GET /author/sessions/{id}`, `POST /author/sessions/{id}/start|end|waiting|publish|unpublish`, `GET /api/sessions/{id}`.
 - Templates: `templates/session_new.html`, `templates/author_session.html` (session-bound editor page).
 - WS/live: spectator count broadcast (`spectators` message); author/replay JS accept `log_id` (session-scoped) and display basic target/timer/spectator info.
 - Server tick: auto-completes mandatory-end sessions at `end_at`; for unbounded live sessions, auto-completes after author disconnect grace (`UNBOUNDED_DISCONNECT_GRACE_SECONDS`, default 120). Bounded sessions are not auto-completed before planned end.

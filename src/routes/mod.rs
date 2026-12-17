@@ -12,7 +12,8 @@ pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::home))
         .route("/health", get(health::health))
-        .route("/author", get(pages::author))
+        .route("/author", get(pages::author_dashboard))
+        .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))
         .route("/sessions/new", get(sessions::new_session_page))
@@ -119,12 +120,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn author_page_returns_html() {
+    async fn author_dashboard_returns_html() {
         let app = test_app().await;
         let response = app
             .oneshot(
                 Request::builder()
                     .uri("/author")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("Dashboard"));
+        assert!(body.contains("/sessions/new"));
+    }
+
+    #[tokio::test]
+    async fn author_editor_returns_html() {
+        let app = test_app().await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author/editor")
                     .body(Body::empty())
                     .unwrap(),
             )
