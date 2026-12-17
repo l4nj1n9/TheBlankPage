@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Final text</p>
+  <h1>{{ session_title }}</h1>
+  <p class="muted"><a href="/sessions/{{ session_id }}">Back to session</a> · <a href="/replay?log_id={{ log_id }}">Replay</a></p>
+</section>
+<section>
+  <pre class="final-text">{{ text }}</pre>
+</section>
+{% endblock %}

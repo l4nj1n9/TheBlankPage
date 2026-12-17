@@ -301,6 +301,24 @@ pub async fn list_live_sessions(pool: &SqlitePool) -> Result<Vec<Session>, Sessi
     rows.into_iter().map(row_to_session).collect()
 }
 
+pub async fn next_scheduled_session(pool: &SqlitePool) -> Result<Option<Session>, SessionError> {
+    let row = sqlx::query("SELECT * FROM sessions WHERE status IN ('scheduled','waiting') ORDER BY COALESCE(start_at, created_at) ASC LIMIT 1")
+        .fetch_optional(pool).await?;
+    match row {
+        Some(r) => Ok(Some(row_to_session(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn recent_completed_sessions(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<Session>, SessionError> {
+    let rows = sqlx::query("SELECT * FROM sessions WHERE status='completed' ORDER BY COALESCE(actual_ended_at, updated_at) DESC LIMIT ?1")
+        .bind(limit).fetch_all(pool).await?;
+    rows.into_iter().map(row_to_session).collect()
+}
+
 pub async fn complete_expired_sessions(pool: &SqlitePool) -> Result<u64, SessionError> {
     let now = now_rfc3339();
     let res = sqlx::query(

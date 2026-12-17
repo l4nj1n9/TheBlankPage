@@ -1,4 +1,7 @@
+use crate::live::AppState;
+use crate::sessions_store;
 use askama::Template;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
@@ -6,11 +9,49 @@ use axum::response::{Html, IntoResponse, Response};
 #[template(path = "home.html")]
 struct HomeTemplate {
     title: &'static str,
+    live_title: String,
+    live_id: String,
+    next_title: String,
+    next_when: String,
+    recent: Vec<RecentItem>,
 }
 
-pub async fn home() -> Response {
+pub struct RecentItem {
+    pub id: String,
+    pub title: String,
+    pub when: String,
+}
+
+pub async fn home(State(state): State<AppState>) -> Response {
+    let live = sessions_store::get_live_session(&state.db)
+        .await
+        .ok()
+        .flatten();
+    let next = sessions_store::next_scheduled_session(&state.db)
+        .await
+        .ok()
+        .flatten();
+    let recent = sessions_store::recent_completed_sessions(&state.db, 5)
+        .await
+        .unwrap_or_default();
+
     let template = HomeTemplate {
         title: "The Blank Page",
+        live_title: live.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
+        live_id: live.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
+        next_title: next.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
+        next_when: next
+            .as_ref()
+            .and_then(|s| s.start_at.clone())
+            .unwrap_or_default(),
+        recent: recent
+            .into_iter()
+            .map(|s| RecentItem {
+                id: s.id,
+                title: s.title,
+                when: s.actual_ended_at.or(s.end_at).unwrap_or_default(),
+            })
+            .collect(),
     };
     match template.render() {
         Ok(html) => Html(html).into_response(),

@@ -21,6 +21,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(sessions::sessions_page).post(sessions::create_session),
         )
         .route("/sessions/{id}", get(sessions::session_page))
+        .route("/sessions/{id}/text", get(sessions::session_text_page))
         .route("/author/sessions/{id}", get(sessions::author_session_page))
         .route(
             "/author/sessions/{id}/start",

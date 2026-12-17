@@ -1,3 +1,4 @@
+use crate::events;
 use crate::live::AppState;
 use crate::sessions::CreateSessionInput;
 use crate::sessions_store;
@@ -193,6 +194,7 @@ pub async fn sessions_page(State(state): State<AppState>) -> Response {
 #[template(path = "session.html")]
 struct SessionTemplate {
     title: &'static str,
+    session_id: String,
     session_title: String,
     description: String,
     status: String,
@@ -221,6 +223,7 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
     };
     let tpl = SessionTemplate {
         title: "Session",
+        session_id: session.id.clone(),
         session_title: session.title,
         description: session.description,
         status: session.status.as_str().to_string(),
@@ -229,6 +232,40 @@ pub async fn session_page(State(state): State<AppState>, Path(id): Path<String>)
         log_id: session.log_id,
         target,
         spectators,
+    };
+    Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
+}
+
+#[derive(Template)]
+#[template(path = "session_text.html")]
+struct SessionTextTemplate {
+    title: &'static str,
+    session_id: String,
+    session_title: String,
+    log_id: String,
+    text: String,
+}
+
+pub async fn session_text_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let session = match sessions_store::get_session(&state.db, &id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let evs = match events::store::read_events(&state.db, &session.log_id).await {
+        Ok(e) => e,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let state_doc = match events::state::replay(&evs) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let tpl = SessionTextTemplate {
+        title: "Final text",
+        session_id: session.id,
+        session_title: session.title,
+        log_id: session.log_id,
+        text: state_doc.text,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
