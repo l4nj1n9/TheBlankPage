@@ -1,5 +1,6 @@
 pub mod health;
 pub mod pages;
+pub mod sessions;
 
 use crate::config::Config;
 use crate::live::{AppState, ws_handler};
@@ -14,6 +15,22 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))
+        .route("/sessions/new", get(sessions::new_session_page))
+        .route("/sessions", axum::routing::post(sessions::create_session))
+        .route("/author/sessions/{id}", get(sessions::author_session_page))
+        .route(
+            "/author/sessions/{id}/start",
+            axum::routing::post(sessions::start_session),
+        )
+        .route(
+            "/author/sessions/{id}/end",
+            axum::routing::post(sessions::end_session),
+        )
+        .route(
+            "/author/sessions/{id}/waiting",
+            axum::routing::post(sessions::waiting_session),
+        )
+        .route("/api/sessions/{id}", get(sessions::session_api))
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)
 }

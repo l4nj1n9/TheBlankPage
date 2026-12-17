@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Author</p>
+  <h1>New session</h1>
+</section>
+<section>
+  <form method="post" action="/sessions" class="stack">
+    <label>Title <input type="text" name="title" required /></label>
+    <label>Description <textarea name="description" rows="3"></textarea></label>
+    <label>Start (UTC, RFC3339, optional) <input type="text" name="start_at" placeholder="2026-12-20T18:00:00Z" /></label>
+    <label>Duration minutes (optional) <input type="number" name="duration_minutes" min="1" /></label>
+    <label>Target type
+      <select name="target_type">
+        <option value="">None</option>
+        <option value="chars">Characters (incl. spaces)</option>
+        <option value="chars_no_spaces">Characters (no spaces)</option>
+        <option value="words">Words</option>
+      </select>
+    </label>
+    <label>Target value <input type="number" name="target_value" min="1" /></label>
+    <label><input type="checkbox" name="end_mandatory" value="true" /> Mandatory end (auto-complete at planned end)</label>
+    <label><input type="checkbox" name="show_spectator_count" value="true" checked /> Show spectator count</label>
+    <label><input type="checkbox" name="scheduled" value="true" /> Mark as scheduled/waiting</label>
+    <button type="submit">Create session</button>
+  </form>
+</section>
+{% endblock %}

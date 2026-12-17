@@ -51,8 +51,8 @@ function loadDraft() {
   } catch { return null; }
 }
 
-function saveDraft(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, markdown: state.markdown, events: state.events, startedAt: state.startedAt }));
+function saveDraft(storageKey, state) {
+  localStorage.setItem(storageKey, JSON.stringify({ version: 1, markdown: state.markdown, events: state.events, startedAt: state.startedAt }));
 }
 
 function downloadJson(filename, obj) {
@@ -134,7 +134,18 @@ async function main() {
   const charsEl = document.querySelector('#char-count');
   const exportBtn = document.querySelector('#export-log');
   const clearBtn = document.querySelector('#clear-draft');
+  const targetEl = document.querySelector('#target-progress');
+  const timerEl = document.querySelector('#timer');
+  const spectatorsEl = document.querySelector('#spectators');
   if (!root) return;
+
+  const logId = root.dataset.logId || 'live';
+  const sessionStatus = root.dataset.sessionStatus || '';
+  const targetType = root.dataset.targetType || '';
+  const targetValue = parseInt(root.dataset.targetValue || '0', 10) || 0;
+  const endAt = root.dataset.endAt || '';
+  const endMandatory = root.dataset.endMandatory === 'true';
+  const showSpectatorCount = root.dataset.showSpectatorCount !== 'false';
 
   const restored = loadDraft();
   const state = {
@@ -153,12 +164,33 @@ async function main() {
   const pendingAcks = [];
 
   function setStatus(text) { if (statusEl) statusEl.textContent = text; }
+  function updateTarget() {
+    if (!targetEl || !targetType || !targetValue) return;
+    let current = 0;
+    if (targetType === 'words') current = wordCount(state.markdown);
+    else if (targetType === 'chars') current = utf16Len(state.markdown);
+    else if (targetType === 'chars_no_spaces') current = (state.markdown.replace(/\s/g, '')).length;
+    const pct = Math.min(100, Math.floor((current / targetValue) * 100));
+    targetEl.textContent = `Target: ${current}/${targetValue} (${pct}%)`;
+  }
+  function updateTimer() {
+    if (!timerEl) return;
+    if (!endAt) { timerEl.textContent = sessionStatus ? `Session: ${sessionStatus}` : ''; return; }
+    const end = Date.parse(endAt);
+    if (Number.isNaN(end)) return;
+    const rem = Math.max(0, Math.floor((end - Date.now()) / 1000));
+    const m = Math.floor(rem / 60);
+    const s = rem % 60;
+    timerEl.textContent = `Remaining: ${m}:${String(s).padStart(2,'0')}${endMandatory ? ' (mandatory end)' : ''}`;
+  }
   function updateCounts() {
     if (wordsEl) wordsEl.textContent = String(wordCount(state.markdown));
     if (charsEl) charsEl.textContent = String(utf16Len(state.markdown));
+    updateTarget();
+    updateTimer();
   }
   function persist(statusText) {
-    saveDraft(state);
+    saveDraft(storageKey, state);
     setStatus(statusText || (wsReady ? 'Draft saved locally. Live connected.' : 'Draft saved locally (offline).'));
   }
   function pushLocalEvent(kind, payload) {
@@ -185,7 +217,7 @@ async function main() {
 
   function connectWs() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(`${proto}//${location.host}/ws/live?log_id=live`);
+    const socket = new WebSocket(`${proto}//${location.host}/ws/live?log_id=${encodeURIComponent(logId)}`);
     ws = socket;
     socket.addEventListener('open', () => {
       socket.send(JSON.stringify({ type: 'hello', role: 'author' }));
@@ -200,6 +232,8 @@ async function main() {
         if (payload) recordAcked(msg.seq, msg.t_ms, payload);
       } else if (msg.type === 'error') {
         setStatus(`Live error: ${msg.message}`);
+      } else if (msg.type === 'spectators') {
+        if (spectatorsEl) spectatorsEl.textContent = showSpectatorCount ? `Spectators: ${msg.count}` : 'Spectators: hidden';
       }
     });
     socket.addEventListener('close', () => {
@@ -271,6 +305,8 @@ async function main() {
     .create();
 
   state.ready = true;
+  updateTimer();
+  setInterval(updateTimer, 1000);
 
   if (exportBtn) {
     exportBtn.addEventListener('click', () => {
@@ -281,7 +317,7 @@ async function main() {
 
   if (clearBtn) {
     clearBtn.addEventListener('click', async () => {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
       state.markdown = ''; state.events = []; state.seq = 0; state.startedAt = Date.now();
       state.lastCursorPos = null; state.lastSelection = null;
       pushLocalEvent('session_start', { type: 'session_start' });

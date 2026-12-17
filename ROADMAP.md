@@ -83,6 +83,14 @@ Config (env vars, see `.env.example`): `HOST` (default `127.0.0.1`), `PORT` (`30
 - Server assigns authoritative `seq`/`t_ms`, persists event, broadcasts to spectators; spectator catchup from DB (`read_events_from`) then live.
 - Author JS sends payloads over WS and records acked events; fallback to local-only when WS unavailable. Replay JS has “Connect live” + reconnect with `last_seq`.
 
+### Phase 6 — session management (in progress)
+- Migration `migrations/0003_sessions.sql` (`sessions` table).
+- `src/sessions.rs`, `src/sessions_store.rs`: session model/status machine (`draft/scheduled/waiting/live/completed`, no `interrupted`), create/start/end/open-waiting, single-live-session enforcement.
+- Routes: `GET /sessions/new`, `POST /sessions`, `GET /author/sessions/{id}`, `POST /author/sessions/{id}/start|end|waiting`, `GET /api/sessions/{id}`.
+- Templates: `templates/session_new.html`, `templates/author_session.html` (session-bound editor page).
+- WS/live: spectator count broadcast (`spectators` message); author/replay JS accept `log_id` (session-scoped) and display basic target/timer/spectator info.
+- Decisions (phase 6): no author pause; no `interrupted` status; disconnect grace = until planned end for bounded sessions, configurable default only for unbounded sessions (TODO: implement timer); no a posteriori edit; config editable only before `live`; spectator count = current WS connections (real-time, maskable).
+
 ## 5. Known limitations / technical debt
 
 - **Session model missing (phase 6)**: live channel is hardcoded to `log_id=live`; no session lifecycle/state machine, no session metadata, no scheduling.
@@ -97,13 +105,10 @@ Config (env vars, see `.env.example`): `HOST` (default `127.0.0.1`), `PORT` (`30
 
 ## 6. Remaining work (spec roadmap)
 
-### Phase 6 — Session management
-- Session configuration (title/description/start/target/duration/end/mandatory end/indicator visibility).
-- Writing targets + progress indicators.
-- Duration/end time + temporal progress.
-- Lifecycle/state transitions (`Draft/Scheduled/Waiting/Live/Completed/Interrupted`) enforced server-side.
-- Automatic session termination on mandatory end.
-- **Blocking decisions to raise**: session data model & IDs; how authoring UI binds to a session; pause? (§14.3); behavior after extended author disconnection (§14.4); can interrupted sessions be published? (§14.5); draft/private session handling (§14.9).
+### Phase 6 — Session management (partially done)
+- Done (MVP start): session DB/model/store/routes, author session page, session-bound WS log_id, basic target/timer/spectator display.
+- Still TODO: automatic mandatory-end completion (server timer), disconnect grace/auto-complete rule (until planned end for bounded sessions; default timeout for unbounded), scheduled/waiting transitions by time, session list/home integration, final text persistence/export link, stronger reconnect/resync semantics.
+- Decisions confirmed: no author pause; no `interrupted` status; one live session at a time; no a posteriori edit (unpublish/reuse instead); spectator count = current WS connections.
 
 ### Phase 7 — Archives and publication
 - Homepage with live/next/recent; session list/detail; final text accessible without replay; archived replay; stats.

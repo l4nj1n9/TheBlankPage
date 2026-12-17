@@ -24,6 +24,7 @@ pub struct LiveHub {
 struct Channel {
     sender: broadcast::Sender<(u64, String)>,
     started_at: Instant,
+    spectators: usize,
 }
 
 impl LiveHub {
@@ -40,6 +41,7 @@ impl LiveHub {
             .or_insert_with(|| Channel {
                 sender: broadcast::channel(256).0,
                 started_at: Instant::now(),
+                spectators: 0,
             })
             .sender
             .clone()
@@ -52,8 +54,36 @@ impl LiveHub {
             .or_insert_with(|| Channel {
                 sender: broadcast::channel(256).0,
                 started_at: Instant::now(),
+                spectators: 0,
             })
             .started_at
+    }
+
+    async fn join_spectator(&self, log_id: &str) -> usize {
+        let mut channels = self.channels.lock().await;
+        let ch = channels
+            .entry(log_id.to_string())
+            .or_insert_with(|| Channel {
+                sender: broadcast::channel(256).0,
+                started_at: Instant::now(),
+                spectators: 0,
+            });
+        ch.spectators += 1;
+        ch.spectators
+    }
+
+    async fn leave_spectator(&self, log_id: &str) -> usize {
+        let mut channels = self.channels.lock().await;
+        if let Some(ch) = channels.get_mut(log_id) {
+            ch.spectators = ch.spectators.saturating_sub(1);
+            return ch.spectators;
+        }
+        0
+    }
+
+    async fn spectator_count(&self, log_id: &str) -> usize {
+        let channels = self.channels.lock().await;
+        channels.get(log_id).map(|c| c.spectators).unwrap_or(0)
     }
 }
 
@@ -86,6 +116,7 @@ enum ServerMsg {
     Event { event: EventEnvelope },
     Ack { seq: u64, t_ms: u64 },
     Error { message: String },
+    Spectators { count: usize },
 }
 
 pub async fn ws_handler(
@@ -149,6 +180,11 @@ async fn run_spectator(
 ) {
     let tx = state.hub.sender(&log_id).await;
     let mut rx = tx.subscribe();
+    let count = state.hub.join_spectator(&log_id).await;
+    let _ = tx.send((
+        u64::MAX,
+        serde_json::to_string(&ServerMsg::Spectators { count }).unwrap_or_default(),
+    ));
 
     // Catchup from DB
     let from_seq = last_seq.unwrap_or(-1);
@@ -161,7 +197,7 @@ async fn run_spectator(
                     .await
                     .is_err()
                 {
-                    return;
+                    break;
                 }
             }
         }
@@ -173,6 +209,11 @@ async fn run_spectator(
                 },
             )
             .await;
+            let count = state.hub.leave_spectator(&log_id).await;
+            let _ = tx.send((
+                u64::MAX,
+                serde_json::to_string(&ServerMsg::Spectators { count }).unwrap_or_default(),
+            ));
             return;
         }
     }
@@ -205,6 +246,12 @@ async fn run_spectator(
             }
         }
     }
+
+    let count = state.hub.leave_spectator(&log_id).await;
+    let _ = tx.send((
+        u64::MAX,
+        serde_json::to_string(&ServerMsg::Spectators { count }).unwrap_or_default(),
+    ));
 }
 
 async fn run_author(

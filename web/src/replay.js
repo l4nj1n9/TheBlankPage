@@ -264,11 +264,13 @@ async function main() {
   let liveEvents = [];
   let liveLastSeq = -1;
   let liveFollowing = true;
+  const params = new URLSearchParams(location.search);
+  const logId = params.get('log_id') || 'live';
 
   function connectLive() {
     if (liveWs) { try { liveWs.close(); } catch {} }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws/live?log_id=live`);
+    const ws = new WebSocket(`${proto}//${location.host}/ws/live?log_id=${encodeURIComponent(logId)}`);
     liveWs = ws;
     ws.addEventListener('open', () => {
       ws.send(JSON.stringify({ type: 'hello', role: 'spectator', last_seq: liveLastSeq }));
@@ -294,6 +296,10 @@ async function main() {
         }
       } else if (msg.type === 'error') {
         setStatus(`Live error: ${msg.message}`);
+      } else if (msg.type === 'spectators') {
+        // shown in status for MVP
+        const base = `Live: ${liveEvents.length} events (seq ${liveLastSeq}).`;
+        setStatus(`${base} Spectators: ${msg.count}`);
       }
     });
     ws.addEventListener('close', () => {

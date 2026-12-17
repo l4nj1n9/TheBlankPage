@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Author - {{ title }}</title>
+    <link rel="stylesheet" href="/static/author.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/">The Blank Page</a>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="editor-meta" aria-label="Session">
+        <span><strong>{{ title }}</strong></span>
+        <span>Status: <strong id="session-status">{{ status }}</strong></span>
+        <span id="timer" class="muted"></span>
+        <span id="target-progress" class="muted"></span>
+        <span id="spectators" class="muted"></span>
+      </div>
+      <div class="editor-meta" aria-label="Editor status">
+        <span>Words: <strong id="word-count">0</strong></span>
+        <span>Characters: <strong id="char-count">0</strong></span>
+        <span class="status" id="status">Loading editor…</span>
+      </div>
+
+      <div id="editor" data-log-id="{{ log_id }}" data-session-id="{{ session_id }}" data-session-status="{{ status }}" data-target-type="{{ target_type }}" data-target-value="{{ target_value }}" data-start-at="{{ start_at }}" data-end-at="{{ end_at }}" data-end-mandatory="{{ end_mandatory }}" data-show-spectator-count="{{ show_spectator_count }}" aria-label="Writing editor"></div>
+
+      <div class="editor-actions">
+        <button type="button" id="export-log">Export event log (JSON)</button>
+        <button type="button" id="clear-draft">Clear local draft</button>
+        <form method="post" action="/author/sessions/{{ session_id }}/start" style="display:inline"><button type="submit">Start</button></form>
+        <form method="post" action="/author/sessions/{{ session_id }}/waiting" style="display:inline"><button type="submit">Open waiting room</button></form>
+        <form method="post" action="/author/sessions/{{ session_id }}/end" style="display:inline"><button type="submit">End</button></form>
+        <span class="muted">Session log: {{ log_id }}</span>
+      </div>
+    </main>
+    <script src="/static/author.js"></script>
+  </body>
+</html>
