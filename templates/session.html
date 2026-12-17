@@ -11,8 +11,10 @@
     <h2>Replay / Live</h2>
     {% if status == "live" %}
     <p><a href="/replay?log_id={{ log_id }}">Join live</a></p>
+    <p class="muted">Share: /replay?log_id={{ log_id }}</p>
     {% else %}
     <p><a href="/replay?log_id={{ log_id }}">Open replay</a></p>
+    <p class="muted">Share: /replay?log_id={{ log_id }}&amp;t_ms=0</p>
     {% endif %}
   </article>
   <article class="status-card">
