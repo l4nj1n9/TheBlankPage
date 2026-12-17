@@ -89,7 +89,9 @@ Config (env vars, see `.env.example`): `HOST` (default `127.0.0.1`), `PORT` (`30
 - Routes: `GET /sessions/new`, `POST /sessions`, `GET /author/sessions/{id}`, `POST /author/sessions/{id}/start|end|waiting`, `GET /api/sessions/{id}`.
 - Templates: `templates/session_new.html`, `templates/author_session.html` (session-bound editor page).
 - WS/live: spectator count broadcast (`spectators` message); author/replay JS accept `log_id` (session-scoped) and display basic target/timer/spectator info.
-- Decisions (phase 6): no author pause; no `interrupted` status; disconnect grace = until planned end for bounded sessions, configurable default only for unbounded sessions (TODO: implement timer); no a posteriori edit; config editable only before `live`; spectator count = current WS connections (real-time, maskable).
+- Server tick: auto-completes mandatory-end sessions at `end_at`; for unbounded live sessions, auto-completes after author disconnect grace (`UNBOUNDED_DISCONNECT_GRACE_SECONDS`, default 120). Bounded sessions are not auto-completed before planned end.
+- WS author events rejected when session is not live / mandatory end reached.
+- Decisions (phase 6): no author pause; no `interrupted` status; disconnect grace = until planned end for bounded sessions, configurable default only for unbounded sessions; no a posteriori edit; config editable only before `live`; spectator count = current WS connections (real-time, maskable).
 
 ## 5. Known limitations / technical debt
 

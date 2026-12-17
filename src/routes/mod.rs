@@ -53,6 +53,7 @@ mod tests {
             port: 3000,
             database_url: "sqlite::memory:".to_string(),
             static_dir: "static".into(),
+            unbounded_disconnect_grace_seconds: 120,
         };
         let pool = db::connect(&config.database_url).await.unwrap();
         db::migrate(&pool).await.unwrap();

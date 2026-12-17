@@ -44,6 +44,49 @@ async fn main() {
         config: config.clone(),
     };
 
+    let tick_pool = pool.clone();
+    let tick_hub = state.hub.clone();
+    let grace = config.unbounded_disconnect_grace_seconds;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            match the_blank_page::sessions_store::complete_expired_sessions(&tick_pool).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(count = n, "auto-completed expired sessions"),
+                Err(err) => tracing::error!(%err, "session expiry tick failed"),
+            }
+
+            // For unbounded live sessions, auto-complete after disconnect grace.
+            if let Ok(live) = the_blank_page::sessions_store::list_live_sessions(&tick_pool).await {
+                for session in live {
+                    if session.end_at.is_some() {
+                        continue; // bounded: wait for planned end
+                    }
+                    if let Some(disconnected_at) =
+                        tick_hub.author_disconnected_since(&session.log_id).await
+                    {
+                        if disconnected_at.elapsed() >= std::time::Duration::from_secs(grace) {
+                            match the_blank_page::sessions_store::end_session(
+                                &tick_pool,
+                                &session.id,
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    tracing::info!(session_id = %session.id, "auto-completed unbounded session after disconnect grace")
+                                }
+                                Err(err) => {
+                                    tracing::error!(%err, session_id = %session.id, "failed to auto-complete unbounded session")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
     let app = routes::router(&config, state).layer(TraceLayer::new_for_http());
 
     let addr: SocketAddr = config.socket_addr();

@@ -279,3 +279,36 @@ pub async fn get_live_session(pool: &SqlitePool) -> Result<Option<Session>, Sess
         None => Ok(None),
     }
 }
+
+pub async fn get_session_by_log_id(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<Option<Session>, SessionError> {
+    let row = sqlx::query("SELECT * FROM sessions WHERE log_id = ?1")
+        .bind(log_id)
+        .fetch_optional(pool)
+        .await?;
+    match row {
+        Some(r) => Ok(Some(row_to_session(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn list_live_sessions(pool: &SqlitePool) -> Result<Vec<Session>, SessionError> {
+    let rows = sqlx::query("SELECT * FROM sessions WHERE status='live'")
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(row_to_session).collect()
+}
+
+pub async fn complete_expired_sessions(pool: &SqlitePool) -> Result<u64, SessionError> {
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE sessions SET status='completed', actual_ended_at=?1, updated_at=?1 \
+         WHERE status='live' AND end_mandatory=1 AND end_at IS NOT NULL AND end_at <= ?1",
+    )
+    .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}

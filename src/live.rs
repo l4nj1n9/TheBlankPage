@@ -19,6 +19,7 @@ pub struct AppState {
 
 pub struct LiveHub {
     channels: Mutex<HashMap<String, Channel>>,
+    author_disconnected_at: Mutex<HashMap<String, Instant>>,
 }
 
 struct Channel {
@@ -31,6 +32,7 @@ impl LiveHub {
     pub fn new() -> Self {
         Self {
             channels: Mutex::new(HashMap::new()),
+            author_disconnected_at: Mutex::new(HashMap::new()),
         }
     }
 
@@ -84,6 +86,25 @@ impl LiveHub {
     async fn spectator_count(&self, log_id: &str) -> usize {
         let channels = self.channels.lock().await;
         channels.get(log_id).map(|c| c.spectators).unwrap_or(0)
+    }
+
+    pub async fn mark_author_connected(&self, log_id: &str) {
+        self.author_disconnected_at.lock().await.remove(log_id);
+    }
+
+    pub async fn mark_author_disconnected(&self, log_id: &str) {
+        self.author_disconnected_at
+            .lock()
+            .await
+            .insert(log_id.to_string(), Instant::now());
+    }
+
+    pub async fn author_disconnected_since(&self, log_id: &str) -> Option<Instant> {
+        self.author_disconnected_at
+            .lock()
+            .await
+            .get(log_id)
+            .copied()
     }
 }
 
@@ -261,6 +282,7 @@ async fn run_author(
     log_id: String,
 ) {
     let tx = state.hub.sender(&log_id).await;
+    state.hub.mark_author_connected(&log_id).await;
 
     while let Some(msg) = ws_rx.next().await {
         let msg = match msg {
@@ -313,6 +335,7 @@ async fn run_author(
             }
         }
     }
+    state.hub.mark_author_disconnected(&log_id).await;
 }
 
 async fn append_and_broadcast(
@@ -320,6 +343,27 @@ async fn append_and_broadcast(
     log_id: &str,
     payload: EventPayload,
 ) -> Result<EventEnvelope, String> {
+    if let Some(session) = crate::sessions_store::get_session_by_log_id(&state.db, log_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        if session.status != crate::sessions::SessionStatus::Live {
+            return Err("session is not live".into());
+        }
+        if session.end_mandatory {
+            if let Some(end_at) = &session.end_at {
+                if let Ok(end) = time::OffsetDateTime::parse(
+                    end_at,
+                    &time::format_description::well_known::Rfc3339,
+                ) {
+                    if time::OffsetDateTime::now_utc() >= end {
+                        return Err("session has reached mandatory end".into());
+                    }
+                }
+            }
+        }
+    }
+
     let started_at = state.hub.started_at(log_id).await;
     let t_ms = started_at.elapsed().as_millis() as u64;
     let seq = crate::events::store::next_seq(&state.db, log_id)
