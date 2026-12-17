@@ -3,26 +3,63 @@
 <section class="hero">
   <p class="eyebrow">Author</p>
   <h1>New session</h1>
+  <p class="lede">Create a writing session. Only the title is required; you can configure the rest now or before going live.</p>
 </section>
-<section>
-  <form method="post" action="/sessions" class="stack">
-    <label>Title <input type="text" name="title" required /></label>
-    <label>Description <textarea name="description" rows="3"></textarea></label>
-    <label>Start (UTC, RFC3339, optional) <input type="text" name="start_at" placeholder="2026-12-20T18:00:00Z" /></label>
-    <label>Duration minutes (optional) <input type="number" name="duration_minutes" min="1" /></label>
-    <label>Target type
-      <select name="target_type">
-        <option value="">None</option>
-        <option value="chars">Characters (incl. spaces)</option>
-        <option value="chars_no_spaces">Characters (no spaces)</option>
-        <option value="words">Words</option>
-      </select>
-    </label>
-    <label>Target value <input type="number" name="target_value" min="1" /></label>
-    <label><input type="checkbox" name="end_mandatory" value="true" /> Mandatory end (auto-complete at planned end)</label>
-    <label><input type="checkbox" name="show_spectator_count" value="true" checked /> Show spectator count</label>
-    <label><input type="checkbox" name="scheduled" value="true" /> Mark as scheduled/waiting</label>
-    <button type="submit">Create session</button>
+
+<section class="form-card">
+  <form method="post" action="/sessions" class="form-stack">
+    <div class="field">
+      <label for="title">Title <span class="req">*</span></label>
+      <input id="title" type="text" name="title" required placeholder="Session title" />
+    </div>
+
+    <div class="field">
+      <label for="description">Description</label>
+      <textarea id="description" name="description" rows="4" placeholder="Optional context for readers"></textarea>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="start_at">Start (optional)</label>
+        <input id="start_at" type="text" name="start_at" placeholder="2026-12-20T18:00:00Z" />
+        <p class="help">UTC, RFC3339 format.</p>
+      </div>
+      <div class="field">
+        <label for="duration_minutes">Duration (minutes, optional)</label>
+        <input id="duration_minutes" type="number" name="duration_minutes" min="1" placeholder="60" />
+      </div>
+    </div>
+
+    <fieldset class="field-group">
+      <legend>Writing target (optional)</legend>
+      <div class="field-row">
+        <div class="field">
+          <label for="target_type">Target type</label>
+          <select id="target_type" name="target_type">
+            <option value="">None</option>
+            <option value="chars">Characters (incl. spaces)</option>
+            <option value="chars_no_spaces">Characters (no spaces)</option>
+            <option value="words">Words</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="target_value">Target value</label>
+          <input id="target_value" type="number" name="target_value" min="1" placeholder="1000" />
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="field-group">
+      <legend>Options</legend>
+      <label class="check"><input type="checkbox" name="end_mandatory" value="true" /> <span>Mandatory end (auto-complete at planned end)</span></label>
+      <label class="check"><input type="checkbox" name="show_spectator_count" value="true" checked /> <span>Show spectator count to viewers</span></label>
+      <label class="check"><input type="checkbox" name="scheduled" value="true" /> <span>Open waiting room now (scheduled/waiting)</span></label>
+    </fieldset>
+
+    <div class="form-actions">
+      <button type="submit" class="btn-primary">Create session</button>
+      <a class="muted" href="/author">Cancel</a>
+    </div>
   </form>
 </section>
 {% endblock %}

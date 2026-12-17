@@ -26,14 +26,31 @@ pub async fn new_session_page() -> Response {
     .into_response()
 }
 
+fn empty_to_none(v: Option<String>) -> Option<String> {
+    v.and_then(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    })
+}
+
+fn parse_optional_i64(name: &str, v: Option<String>) -> Result<Option<i64>, String> {
+    match empty_to_none(v) {
+        None => Ok(None),
+        Some(s) => s
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("{name} must be a number")),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct NewSessionForm {
     pub title: String,
     pub description: Option<String>,
     pub start_at: Option<String>,
-    pub duration_minutes: Option<i64>,
+    pub duration_minutes: Option<String>,
     pub target_type: Option<String>,
-    pub target_value: Option<i64>,
+    pub target_value: Option<String>,
     pub end_mandatory: Option<String>,
     pub show_spectator_count: Option<String>,
     pub scheduled: Option<String>,
@@ -43,20 +60,28 @@ pub async fn create_session(
     State(state): State<AppState>,
     Form(form): Form<NewSessionForm>,
 ) -> Response {
-    let target_type = match form.target_type.as_deref() {
-        Some("") | None => None,
+    let target_type = match empty_to_none(form.target_type).as_deref() {
+        None => None,
         Some("chars") => Some(crate::sessions::TargetType::Chars),
         Some("chars_no_spaces") => Some(crate::sessions::TargetType::CharsNoSpaces),
         Some("words") => Some(crate::sessions::TargetType::Words),
-        _ => return (StatusCode::BAD_REQUEST, "invalid target_type").into_response(),
+        Some(_) => return (StatusCode::BAD_REQUEST, "invalid target_type").into_response(),
+    };
+    let duration_minutes = match parse_optional_i64("duration_minutes", form.duration_minutes) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let target_value = match parse_optional_i64("target_value", form.target_value) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
     let input = CreateSessionInput {
         title: form.title,
-        description: form.description,
-        start_at: form.start_at,
-        duration_minutes: form.duration_minutes,
+        description: empty_to_none(form.description),
+        start_at: empty_to_none(form.start_at),
+        duration_minutes,
         target_type,
-        target_value: form.target_value,
+        target_value,
         end_mandatory: Some(form.end_mandatory.as_deref() == Some("true")),
         show_spectator_count: Some(form.show_spectator_count.as_deref() == Some("true")),
         scheduled: Some(form.scheduled.as_deref() == Some("true")),

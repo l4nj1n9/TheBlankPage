@@ -99,3 +99,50 @@ h1 {
   line-height: 1.8;
   margin: 0;
 }
+
+/* Forms */
+.form-card { max-width: 44rem; }
+.form-stack { display: grid; gap: 1.1rem; }
+.field { display: grid; gap: 0.35rem; }
+.field label, .field-group legend { font-size: 0.95rem; color: var(--ink); }
+.field input[type="text"],
+.field input[type="number"],
+.field input[type="datetime-local"],
+.field select,
+.field textarea {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  background: #fffaf2;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.4;
+}
+.field textarea { resize: vertical; min-height: 6rem; }
+.field input:focus, .field select:focus, .field textarea:focus {
+  outline: 2px solid #b9ae9a;
+  outline-offset: 1px;
+}
+.help { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.req { color: #8a4b3a; }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+.field-group {
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 0.75rem;
+}
+.field-group legend { padding: 0 0.35rem; }
+.check { display: flex; gap: 0.6rem; align-items: flex-start; font-size: 0.95rem; color: #2f2b27; }
+.check input { margin-top: 0.25rem; }
+.form-actions { display: flex; gap: 1rem; align-items: center; padding-top: 0.5rem; }
+.btn-primary {
+  padding: 0.7rem 1.1rem;
+  border: 1px solid #3f3a33;
+  background: #2f2b27;
+  color: #f7f3ea;
+  font: inherit;
+  cursor: pointer;
+}
+.btn-primary:hover { background: #3f3a33; }
