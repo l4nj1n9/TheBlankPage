@@ -211,6 +211,8 @@ async function main() {
     if (ws && wsReady && ws.readyState === WebSocket.OPEN) {
       pendingAcks.push(payload);
       ws.send(JSON.stringify({ type: 'author_event', payload }));
+      // Save markdown locally so text isn't lost if server rejects/disconnects.
+      saveDraft(storageKey, state);
       return;
     }
     pushLocalEvent(payload.type, payload);
@@ -250,6 +252,8 @@ async function main() {
         const payload = pendingAcks.shift();
         if (payload) recordAcked(msg.seq, msg.t_ms, payload);
       } else if (msg.type === 'error') {
+        // Drop rejected payload to keep ack queue aligned.
+        pendingAcks.shift();
         setStatus(`Live error: ${msg.message}`);
       } else if (msg.type === 'spectators') {
         if (spectatorsEl) spectatorsEl.textContent = showSpectatorCount ? `Spectators: ${msg.count}` : 'Spectators: hidden';

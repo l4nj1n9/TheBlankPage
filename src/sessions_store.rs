@@ -202,7 +202,7 @@ async fn update_status(
 pub async fn start_session(pool: &SqlitePool, id: &str) -> Result<Session, SessionError> {
     let session = get_session(pool, id).await?.ok_or(SessionError::NotFound)?;
     match session.status {
-        SessionStatus::Scheduled | SessionStatus::Waiting => {}
+        SessionStatus::Draft | SessionStatus::Scheduled | SessionStatus::Waiting => {}
         s => {
             return Err(SessionError::InvalidTransition {
                 from: s,
@@ -221,7 +221,7 @@ pub async fn start_session(pool: &SqlitePool, id: &str) -> Result<Session, Sessi
     }
     let now = now_rfc3339();
     let res = sqlx::query(
-        "UPDATE sessions SET status='live', actual_started_at=COALESCE(actual_started_at, ?1), updated_at=?1 WHERE id=?2 AND status IN ('scheduled','waiting')"
+        "UPDATE sessions SET status='live', actual_started_at=COALESCE(actual_started_at, ?1), updated_at=?1 WHERE id=?2 AND status IN ('draft','scheduled','waiting')"
     ).bind(&now).bind(id).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(SessionError::Conflict(

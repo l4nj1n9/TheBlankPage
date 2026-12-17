@@ -38,6 +38,7 @@ impl SessionStatus {
             (self, next),
             (Self::Draft, Self::Scheduled)
                 | (Self::Draft, Self::Waiting)
+                | (Self::Draft, Self::Live)
                 | (Self::Scheduled, Self::Waiting)
                 | (Self::Scheduled, Self::Live)
                 | (Self::Waiting, Self::Live)
