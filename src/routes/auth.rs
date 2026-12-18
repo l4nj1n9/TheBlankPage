@@ -9,82 +9,58 @@ use serde::Deserialize;
 
 #[derive(Template)]
 #[template(path = "login.html")]
-struct LoginTemplate {
-    title: &'static str,
-    error: String,
-}
+struct LoginTemplate { title: &'static str, error: String, csrf_token: String }
 
 #[derive(Template)]
 #[template(path = "setup.html")]
-struct SetupTemplate {
-    title: &'static str,
-    error: String,
-}
+struct SetupTemplate { title: &'static str, error: String, csrf_token: String }
 
-pub async fn login_page(State(state): State<AppState>) -> Response {
+pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match auth::author_exists(&state.db).await {
         Ok(false) => return Redirect::to("/setup").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Ok(true) => {}
     }
-    Html(
-        LoginTemplate {
-            title: "Login",
-            error: String::new(),
-        }
-        .render()
-        .unwrap_or_default(),
-    )
-    .into_response()
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(header::SET_COOKIE, auth::csrf_cookie(&csrf).parse().unwrap());
+    (h, Html(LoginTemplate { title: "Login", error: String::new(), csrf_token: csrf }.render().unwrap_or_default())).into_response()
 }
 
 #[derive(Deserialize)]
-pub struct LoginForm {
-    pub username: String,
-    pub password: String,
-}
+pub struct LoginForm { pub username: String, pub password: String, pub csrf_token: String }
 
-pub async fn login_post(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
+pub async fn login_post(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<LoginForm>) -> Response {
+    if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) { return r; }
     match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    header::SET_COOKIE,
-                    auth::session_cookie(&token).parse().unwrap(),
-                );
-                (headers, Redirect::to("/author")).into_response()
+                let mut h = HeaderMap::new();
+                h.insert(header::SET_COOKIE, auth::session_cookie(&token).parse().unwrap());
+                (h, Redirect::to("/author")).into_response()
             }
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         },
-        Ok(None) => Html(
-            LoginTemplate {
-                title: "Login",
-                error: "Invalid credentials".into(),
-            }
-            .render()
-            .unwrap_or_default(),
-        )
-        .into_response(),
+        Ok(None) => {
+            let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+            let mut h = HeaderMap::new();
+            h.insert(header::SET_COOKIE, auth::csrf_cookie(&csrf).parse().unwrap());
+            (h, Html(LoginTemplate { title: "Login", error: "Invalid credentials".into(), csrf_token: csrf }.render().unwrap_or_default())).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
-pub async fn setup_page(State(state): State<AppState>) -> Response {
+pub async fn setup_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match auth::author_exists(&state.db).await {
         Ok(true) => return Redirect::to("/login").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Ok(false) => {}
     }
-    Html(
-        SetupTemplate {
-            title: "Setup",
-            error: String::new(),
-        }
-        .render()
-        .unwrap_or_default(),
-    )
-    .into_response()
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(header::SET_COOKIE, auth::csrf_cookie(&csrf).parse().unwrap());
+    (h, Html(SetupTemplate { title: "Setup", error: String::new(), csrf_token: csrf }.render().unwrap_or_default())).into_response()
 }
 
 #[derive(Deserialize)]
@@ -94,9 +70,11 @@ pub struct SetupForm {
     pub email: String,
     pub public_name: String,
     pub site_name: String,
+    pub csrf_token: String,
 }
 
-pub async fn setup_post(State(state): State<AppState>, Form(form): Form<SetupForm>) -> Response {
+pub async fn setup_post(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<SetupForm>) -> Response {
+    if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) { return r; }
     match auth::author_exists(&state.db).await {
         Ok(true) => return Redirect::to("/login").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -105,45 +83,22 @@ pub async fn setup_post(State(state): State<AppState>, Form(form): Form<SetupFor
     let username = form.username.trim();
     let public_name = form.public_name.trim();
     let email = form.email.trim();
-    let site_name = if form.site_name.trim().is_empty() {
-        "The Blank Page"
-    } else {
-        form.site_name.trim()
-    };
-    if username.is_empty() || form.password.len() < 8 || email.is_empty() || public_name.is_empty()
-    {
-        return Html(
-            SetupTemplate {
-                title: "Setup",
-                error: "All fields required; password min 8 chars".into(),
-            }
-            .render()
-            .unwrap_or_default(),
-        )
-        .into_response();
+    let site_name = if form.site_name.trim().is_empty() { "The Blank Page" } else { form.site_name.trim() };
+    if username.is_empty() || form.password.len() < 8 || email.is_empty() || public_name.is_empty() {
+        let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+        let mut h = HeaderMap::new();
+        h.insert(header::SET_COOKIE, auth::csrf_cookie(&csrf).parse().unwrap());
+        return (h, Html(SetupTemplate { title: "Setup", error: "All fields required; password min 8 chars".into(), csrf_token: csrf }.render().unwrap_or_default())).into_response();
     }
-    if let Err(e) = auth::create_author(
-        &state.db,
-        username,
-        &form.password,
-        email,
-        public_name,
-        site_name,
-    )
-    .await
-    {
+    if let Err(e) = auth::create_author(&state.db, username, &form.password, email, public_name, site_name).await {
         return (StatusCode::BAD_REQUEST, e).into_response();
     }
-    // auto-login
     match auth::verify_login(&state.db, username, &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    header::SET_COOKIE,
-                    auth::session_cookie(&token).parse().unwrap(),
-                );
-                (headers, Redirect::to("/author")).into_response()
+                let mut h = HeaderMap::new();
+                h.insert(header::SET_COOKIE, auth::session_cookie(&token).parse().unwrap());
+                (h, Redirect::to("/author")).into_response()
             }
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         },
@@ -156,9 +111,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
         let _ = auth::delete_session(&state.db, &token).await;
     }
     let mut h = HeaderMap::new();
-    h.insert(
-        header::SET_COOKIE,
-        auth::clear_session_cookie().parse().unwrap(),
-    );
+    h.insert(header::SET_COOKIE, auth::clear_session_cookie().parse().unwrap());
+    h.append(header::SET_COOKIE, auth::clear_csrf_cookie().parse().unwrap());
     (h, Redirect::to("/login")).into_response()
 }

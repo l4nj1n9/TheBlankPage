@@ -157,6 +157,37 @@ pub fn clear_session_cookie() -> String {
     format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
 }
 
+const CSRF_COOKIE: &str = "tbp_csrf";
+
+pub fn generate_csrf_token() -> String { generate_token() }
+
+pub fn csrf_cookie(token: &str) -> String {
+    format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age=604800")
+}
+
+pub fn clear_csrf_cookie() -> String {
+    format!("{CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0")
+}
+
+pub fn csrf_from_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let mut it = part.trim().splitn(2, '=');
+        let name = it.next()?.trim();
+        let val = it.next()?.trim();
+        if name == CSRF_COOKIE { return Some(val.to_string()); }
+    }
+    None
+}
+
+pub fn check_csrf(headers: &HeaderMap, form_token: &str) -> Result<(), Response> {
+    let Some(cookie) = csrf_from_cookie(headers) else { return Err((axum::http::StatusCode::FORBIDDEN, "missing csrf").into_response()); };
+    if cookie.is_empty() || cookie != form_token {
+        return Err((axum::http::StatusCode::FORBIDDEN, "invalid csrf").into_response());
+    }
+    Ok(())
+}
+
 pub async fn check_auth(
     state: &crate::live::AppState,
     headers: &HeaderMap,
