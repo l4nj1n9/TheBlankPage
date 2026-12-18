@@ -245,6 +245,20 @@ pub async fn start_performance(
             "performance state changed concurrently".into(),
         ));
     }
+    // Emit editor.start marker if log is empty.
+    let seq = crate::events::store::next_seq(pool, &perf.log_id).await.map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    if seq == 0 {
+        let event = crate::events::model::EventEnvelope {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            schema_version: 2,
+            seq: 0,
+            t_ms: 0,
+            client_ts_ms: None,
+            kind: crate::events::model::EventKind::EditorStart,
+            payload: crate::events::model::EventPayload::EditorStart,
+        };
+        let _ = crate::events::store::append_event(pool, &perf.log_id, &event).await;
+    }
     get_performance(pool, id)
         .await?
         .ok_or(PerformanceError::NotFound)
