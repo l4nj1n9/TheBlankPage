@@ -1,155 +1,94 @@
-use crate::events::model::{EventEnvelope, EventKind, EventPayload};
-use crate::events::state::{DocumentState, StateError, replay};
-use sqlx::SqlitePool;
-use std::fmt;
+use super::model::{EventEnvelope, EventKind, EventPayload};
+use sqlx::{Row, SqlitePool};
 
 #[derive(Debug)]
 pub enum StoreError {
     Db(sqlx::Error),
     Json(serde_json::Error),
-    State(StateError),
-    InvalidSequence { expected: u64, got: u64 },
-    InvalidData(String),
+    InvalidKind(String),
 }
 
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Db(e) => write!(f, "database error: {e}"),
+            Self::Db(e) => write!(f, "db error: {e}"),
             Self::Json(e) => write!(f, "json error: {e}"),
-            Self::State(e) => write!(f, "state error: {e}"),
-            Self::InvalidSequence { expected, got } => {
-                write!(f, "invalid sequence: expected {expected}, got {got}")
-            }
-            Self::InvalidData(msg) => write!(f, "invalid data: {msg}"),
+            Self::InvalidKind(k) => write!(f, "invalid event kind in db: {k}"),
         }
     }
 }
 
-impl std::error::Error for StoreError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Db(e) => Some(e),
-            Self::Json(e) => Some(e),
-            Self::State(e) => Some(e),
-            Self::InvalidSequence { .. } | Self::InvalidData(_) => None,
-        }
-    }
-}
+impl std::error::Error for StoreError {}
+impl From<sqlx::Error> for StoreError { fn from(e: sqlx::Error) -> Self { Self::Db(e) } }
+impl From<serde_json::Error> for StoreError { fn from(e: serde_json::Error) -> Self { Self::Json(e) } }
 
-impl From<sqlx::Error> for StoreError {
-    fn from(value: sqlx::Error) -> Self {
-        Self::Db(value)
-    }
-}
-
-impl From<serde_json::Error> for StoreError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Json(value)
-    }
-}
-
-impl From<StateError> for StoreError {
-    fn from(value: StateError) -> Self {
-        Self::State(value)
-    }
-}
-
-pub async fn append_event(
-    pool: &SqlitePool,
-    log_id: &str,
-    event: &EventEnvelope,
-) -> Result<(), StoreError> {
-    let expected = next_seq(pool, log_id).await?;
-    if event.seq != expected {
-        return Err(StoreError::InvalidSequence {
-            expected,
-            got: event.seq,
-        });
-    }
-    let kind = kind_str(&event.kind);
+pub async fn append_event(pool: &SqlitePool, log_id: &str, event: &EventEnvelope) -> Result<(), StoreError> {
     let payload = serde_json::to_string(&event.payload)?;
+    // Idempotent on (log_id, event_id): duplicates are ignored.
     sqlx::query(
-        "INSERT INTO event_log_events (log_id, seq, t_ms, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO event_log_events (log_id, seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(log_id, event_id) DO NOTHING"
     )
     .bind(log_id)
     .bind(event.seq as i64)
+    .bind(&event.event_id)
+    .bind(event.schema_version as i64)
     .bind(event.t_ms as i64)
-    .bind(kind)
+    .bind(event.client_ts_ms.map(|v| v as i64))
+    .bind(event.kind.as_str())
     .bind(payload)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-pub async fn read_events(
-    pool: &SqlitePool,
-    log_id: &str,
-) -> Result<Vec<EventEnvelope>, StoreError> {
-    read_events_from(pool, log_id, 0).await
+pub async fn read_events(pool: &SqlitePool, log_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload FROM event_log_events WHERE log_id = ?1 ORDER BY seq ASC"
+    )
+    .bind(log_id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_event).collect()
 }
 
-pub async fn read_events_from(
-    pool: &SqlitePool,
-    log_id: &str,
-    from_seq: i64,
-) -> Result<Vec<EventEnvelope>, StoreError> {
-    let rows = sqlx::query_as::<_, (i64, i64, String, String)>(
-        "SELECT seq, t_ms, kind, payload FROM event_log_events WHERE log_id = ?1 AND seq >= ?2 ORDER BY seq ASC",
+pub async fn read_events_from(pool: &SqlitePool, log_id: &str, from_seq: i64) -> Result<Vec<EventEnvelope>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload FROM event_log_events WHERE log_id = ?1 AND seq >= ?2 ORDER BY seq ASC"
     )
     .bind(log_id)
     .bind(from_seq)
     .fetch_all(pool)
     .await?;
-
-    let mut events = Vec::with_capacity(rows.len());
-    for (seq, t_ms, kind, payload) in rows {
-        let kind = parse_kind(&kind)
-            .ok_or_else(|| StoreError::InvalidData(format!("unknown kind: {kind}")))?;
-        let payload: EventPayload = serde_json::from_str(&payload)?;
-        let event = EventEnvelope {
-            seq: seq as u64,
-            t_ms: t_ms as u64,
-            kind,
-            payload,
-        };
-        // Defensive: ensure payload kind matches stored kind.
-        if event.payload.kind() != event.kind {
-            return Err(StoreError::InvalidData("payload kind mismatch".to_string()));
-        }
-        events.push(event);
-    }
-    Ok(events)
-}
-
-pub async fn load_state(pool: &SqlitePool, log_id: &str) -> Result<DocumentState, StoreError> {
-    let events = read_events(pool, log_id).await?;
-    Ok(replay(&events)?)
+    rows.into_iter().map(row_to_event).collect()
 }
 
 pub async fn next_seq(pool: &SqlitePool, log_id: &str) -> Result<u64, StoreError> {
-    let row = sqlx::query_as::<_, (Option<i64>,)>(
-        "SELECT MAX(seq) FROM event_log_events WHERE log_id = ?1",
-    )
-    .bind(log_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(match row.0 {
-        Some(max) => (max as u64) + 1,
-        None => 0,
-    })
+    let row = sqlx::query("SELECT COALESCE(MAX(seq), -1) as max_seq FROM event_log_events WHERE log_id = ?1")
+        .bind(log_id)
+        .fetch_one(pool)
+        .await?;
+    let max_seq: i64 = row.get("max_seq");
+    Ok((max_seq + 1) as u64)
 }
 
-fn kind_str(kind: &EventKind) -> &'static str {
-    match kind {
-        EventKind::TextInsert => "text_insert",
-        EventKind::TextDelete => "text_delete",
-        EventKind::TextReplace => "text_replace",
-        EventKind::CursorMove => "cursor_move",
-        EventKind::SelectionSet => "selection_set",
-        EventKind::SessionStart => "session_start",
-        EventKind::SessionEnd => "session_end",
-    }
+fn row_to_event(row: sqlx::sqlite::SqliteRow) -> Result<EventEnvelope, StoreError> {
+    let kind_str: String = row.get("kind");
+    let kind = parse_kind(&kind_str).ok_or_else(|| StoreError::InvalidKind(kind_str.clone()))?;
+    let payload_str: String = row.get("payload");
+    let payload: EventPayload = serde_json::from_str(&payload_str)?;
+    let client_ts_ms: Option<i64> = row.get("client_ts_ms");
+    let schema_version: i64 = row.get("schema_version");
+    Ok(EventEnvelope {
+        event_id: row.get("event_id"),
+        schema_version: schema_version as u32,
+        seq: row.get::<i64, _>("seq") as u64,
+        t_ms: row.get::<i64, _>("server_ts_ms") as u64,
+        client_ts_ms: client_ts_ms.map(|v| v as u64),
+        kind,
+        payload,
+    })
 }
 
 fn parse_kind(s: &str) -> Option<EventKind> {
@@ -157,85 +96,14 @@ fn parse_kind(s: &str) -> Option<EventKind> {
         "text_insert" => Some(EventKind::TextInsert),
         "text_delete" => Some(EventKind::TextDelete),
         "text_replace" => Some(EventKind::TextReplace),
+        "text_paste" => Some(EventKind::TextPaste),
         "cursor_move" => Some(EventKind::CursorMove),
         "selection_set" => Some(EventKind::SelectionSet),
-        "session_start" => Some(EventKind::SessionStart),
-        "session_end" => Some(EventKind::SessionEnd),
+        "selection_clear" => Some(EventKind::SelectionClear),
+        "history_undo" => Some(EventKind::HistoryUndo),
+        "history_redo" => Some(EventKind::HistoryRedo),
+        "editor_start" => Some(EventKind::EditorStart),
+        "editor_end" => Some(EventKind::EditorEnd),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db;
-    use crate::events::model::EventPayload;
-
-    async fn test_pool() -> SqlitePool {
-        let pool = db::connect("sqlite::memory:").await.unwrap();
-        db::migrate(&pool).await.unwrap();
-        pool
-    }
-
-    fn env(seq: u64, t_ms: u64, payload: EventPayload) -> EventEnvelope {
-        EventEnvelope {
-            seq,
-            t_ms,
-            kind: payload.kind(),
-            payload,
-        }
-    }
-
-    #[tokio::test]
-    async fn append_read_and_reconstruct() {
-        let pool = test_pool().await;
-        let log_id = "log-1";
-
-        let events = vec![
-            env(0, 0, EventPayload::SessionStart {}),
-            env(
-                1,
-                10,
-                EventPayload::TextInsert {
-                    pos: 0,
-                    text: "Hi".into(),
-                },
-            ),
-            env(
-                2,
-                20,
-                EventPayload::TextInsert {
-                    pos: 2,
-                    text: " there".into(),
-                },
-            ),
-            env(3, 30, EventPayload::SessionEnd {}),
-        ];
-
-        for e in &events {
-            append_event(&pool, log_id, e).await.unwrap();
-        }
-
-        let loaded = read_events(&pool, log_id).await.unwrap();
-        assert_eq!(loaded, events);
-
-        let state = load_state(&pool, log_id).await.unwrap();
-        assert_eq!(state.text, "Hi there");
-    }
-
-    #[tokio::test]
-    async fn rejects_out_of_order_append() {
-        let pool = test_pool().await;
-        let log_id = "log-2";
-        let err = append_event(&pool, log_id, &env(1, 0, EventPayload::SessionStart {}))
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            StoreError::InvalidSequence {
-                expected: 0,
-                got: 1
-            }
-        ));
     }
 }

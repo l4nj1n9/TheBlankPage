@@ -9,7 +9,7 @@ A web-based writing performance platform where the act of writing becomes a live
 Implemented prototype pieces (to be aligned with `specification/`):
 
 - **Foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
-- **Event engine (v1 prototype)**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
+- **Event engine (v2 prototype)**: versioned event-log format (`the-blank-page.event-log`, v2, JSON), event envelope (`event_id`, `schema_version`, `seq`, server `t_ms`, optional `client_ts_ms`), text/cursor/selection + paste/undo/redo/start/end event types (contract), deterministic reconstruction (UTF-16 offsets), idempotent append, snapshots table, tests.
 - **Author editor (prototype)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation, local draft autosave/restore (`localStorage`), JSON event-log export.
 - **Replay engine (prototype)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
 - **Live distribution (prototype)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq`.
@@ -42,7 +42,7 @@ cargo run
 
 The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author` (create/list performances). Performance editor: `/author/performances/{id}`. New performance: `http://127.0.0.1:3000/performances/new`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
 
-> **DB reset required after this realignment step** (migrations were squashed): `rm -f data/the-blank-page.db*` then run again.
+> **DB reset required after realignment steps** (migrations were rewritten): `rm -f data/the-blank-page.db*` then run again.
 
 Useful checks:
 

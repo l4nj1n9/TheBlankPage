@@ -1,42 +1,53 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventEnvelope {
-    pub seq: u64,
-    pub t_ms: u64,
-    pub kind: EventKind,
-    pub payload: EventPayload,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     TextInsert,
     TextDelete,
     TextReplace,
+    TextPaste,
     CursorMove,
     SelectionSet,
-    SessionStart,
-    SessionEnd,
+    SelectionClear,
+    HistoryUndo,
+    HistoryRedo,
+    EditorStart,
+    EditorEnd,
+}
+
+impl EventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TextInsert => "text_insert",
+            Self::TextDelete => "text_delete",
+            Self::TextReplace => "text_replace",
+            Self::TextPaste => "text_paste",
+            Self::CursorMove => "cursor_move",
+            Self::SelectionSet => "selection_set",
+            Self::SelectionClear => "selection_clear",
+            Self::HistoryUndo => "history_undo",
+            Self::HistoryRedo => "history_redo",
+            Self::EditorStart => "editor_start",
+            Self::EditorEnd => "editor_end",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
-    /// Insert `text` at UTF-16 code-unit offset `pos`.
     TextInsert { pos: u64, text: String },
-    /// Delete the UTF-16 range [start, end).
     TextDelete { start: u64, end: u64 },
-    /// Replace the UTF-16 range [start, end) with `text`.
     TextReplace { start: u64, end: u64, text: String },
-    /// Move cursor to UTF-16 code-unit offset `pos`.
+    TextPaste { start: u64, end: u64, text: String },
     CursorMove { pos: u64 },
-    /// Set selection to UTF-16 range [start, end). `start == end` means a caret.
-    SelectionSet { start: u64, end: u64 },
-    /// Session started. Payload reserved for future metadata.
-    SessionStart {},
-    /// Session ended. Payload reserved for future metadata.
-    SessionEnd {},
+    SelectionSet { anchor: u64, head: u64 },
+    SelectionClear,
+    HistoryUndo,
+    HistoryRedo,
+    EditorStart,
+    EditorEnd,
 }
 
 impl EventPayload {
@@ -45,10 +56,30 @@ impl EventPayload {
             Self::TextInsert { .. } => EventKind::TextInsert,
             Self::TextDelete { .. } => EventKind::TextDelete,
             Self::TextReplace { .. } => EventKind::TextReplace,
+            Self::TextPaste { .. } => EventKind::TextPaste,
             Self::CursorMove { .. } => EventKind::CursorMove,
             Self::SelectionSet { .. } => EventKind::SelectionSet,
-            Self::SessionStart {} => EventKind::SessionStart,
-            Self::SessionEnd {} => EventKind::SessionEnd,
+            Self::SelectionClear => EventKind::SelectionClear,
+            Self::HistoryUndo => EventKind::HistoryUndo,
+            Self::HistoryRedo => EventKind::HistoryRedo,
+            Self::EditorStart => EventKind::EditorStart,
+            Self::EditorEnd => EventKind::EditorEnd,
         }
     }
+
+    pub fn is_text_mutation(&self) -> bool {
+        matches!(self, Self::TextInsert { .. } | Self::TextDelete { .. } | Self::TextReplace { .. } | Self::TextPaste { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventEnvelope {
+    pub event_id: String,
+    pub schema_version: u32,
+    pub seq: u64,
+    pub t_ms: u64,
+    #[serde(default)]
+    pub client_ts_ms: Option<u64>,
+    pub kind: EventKind,
+    pub payload: EventPayload,
 }

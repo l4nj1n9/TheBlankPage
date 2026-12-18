@@ -6,7 +6,7 @@ import '@milkdown/kit/prose/view/style/prosemirror.css';
 
 const STORAGE_PREFIX = 'the-blank-page:draft:v1';
 const LOG_FORMAT = 'the-blank-page.event-log';
-const LOG_VERSION = 1;
+const LOG_VERSION = 2;
 
 function nowMs(startedAt) { return Math.max(0, Date.now() - startedAt); }
 function utf16Len(str) { return str.length; }
@@ -23,7 +23,7 @@ function diffText(prev, next) {
   return { start, end: prevEnd, inserted: next.slice(start, nextEnd) };
 }
 
-function makeEvent(seq, tMs, kind, payload) { return { seq, t_ms: tMs, kind, payload }; }
+function makeEvent(seq, tMs, kind, payload) { return { event_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2)), schema_version: LOG_VERSION, seq, t_ms: tMs, client_ts_ms: tMs, kind, payload }; }
 
 function textEventFromDiff(seq, tMs, diff) {
   const hasDelete = diff.end > diff.start;
@@ -201,16 +201,18 @@ async function main() {
     state.events.push(event);
     return event;
   }
-  function recordAcked(seq, tMs, payload) {
-    const event = { seq, t_ms: tMs, kind: payload.type, payload };
+  function recordAcked(seq, tMs, payload, eventId, clientTsMs) {
+    const event = { event_id: eventId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2)), schema_version: LOG_VERSION, seq, t_ms: tMs, client_ts_ms: clientTsMs ?? null, kind: payload.type, payload };
     state.events.push(event);
     state.seq = Math.max(state.seq, seq + 1);
     persist('Saved locally. Live connected.');
   }
   function emitPayload(payload) {
     if (ws && wsReady && ws.readyState === WebSocket.OPEN) {
-      pendingAcks.push(payload);
-      ws.send(JSON.stringify({ type: 'author_event', payload }));
+      const event_id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2);
+      const client_ts_ms = nowMs(state.startedAt);
+      pendingAcks.push({ payload, event_id, client_ts_ms });
+      ws.send(JSON.stringify({ type: 'author_event', event_id, client_ts_ms, payload }));
       // Save markdown locally so text isn't lost if server rejects/disconnects.
       saveDraft(storageKey, state);
       return;
@@ -234,12 +236,12 @@ async function main() {
       if (msg.type === 'hello_ack') {
         if (!syncedToServer && msg.last_seq < 0 && state.events.length > 0 && pendingAcks.length === 0) {
           // Server empty: upload local bootstrap/events as authoritative sequence.
-          const toSend = state.events.map((e) => e.payload).filter(Boolean);
+          const toSend = state.events.map((e) => ({ payload: e.payload, event_id: e.event_id, client_ts_ms: e.client_ts_ms ?? e.t_ms })).filter((e) => e.payload);
           state.events = [];
           state.seq = 0;
-          for (const p of toSend) {
-            pendingAcks.push(p);
-            socket.send(JSON.stringify({ type: 'author_event', payload: p }));
+          for (const item of toSend) {
+            pendingAcks.push(item);
+            socket.send(JSON.stringify({ type: 'author_event', event_id: item.event_id, client_ts_ms: item.client_ts_ms, payload: item.payload }));
           }
           syncedToServer = true;
           setStatus('Syncing local draft to server…');
@@ -249,8 +251,8 @@ async function main() {
         return;
       }
       if (msg.type === 'ack') {
-        const payload = pendingAcks.shift();
-        if (payload) recordAcked(msg.seq, msg.t_ms, payload);
+        const pending = pendingAcks.shift();
+        if (pending) recordAcked(msg.seq, msg.t_ms, pending.payload, pending.event_id, pending.client_ts_ms);
       } else if (msg.type === 'error') {
         // Drop rejected payload to keep ack queue aligned.
         pendingAcks.shift();

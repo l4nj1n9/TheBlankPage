@@ -127,6 +127,10 @@ enum ClientMsg {
         last_seq: Option<i64>,
     },
     AuthorEvent {
+        #[serde(default)]
+        event_id: Option<String>,
+        #[serde(default)]
+        client_ts_ms: Option<u64>,
         payload: EventPayload,
     },
 }
@@ -304,8 +308,8 @@ async fn run_author(
             }
         };
         match parsed {
-            ClientMsg::AuthorEvent { payload } => {
-                match append_and_broadcast(&state, &log_id, payload).await {
+            ClientMsg::AuthorEvent { event_id, client_ts_ms, payload } => {
+                match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
                     Ok(event) => {
                         let seq = event.seq;
                         let t_ms = event.t_ms;
@@ -347,6 +351,8 @@ async fn run_author(
 async fn append_and_broadcast(
     state: &AppState,
     log_id: &str,
+    event_id: Option<String>,
+    client_ts_ms: Option<u64>,
     payload: EventPayload,
 ) -> Result<EventEnvelope, String> {
     if let Some(perf) = crate::performance_store::get_performance_by_log_id(&state.db, log_id)
@@ -379,8 +385,11 @@ async fn append_and_broadcast(
         .await
         .map_err(|e| e.to_string())?;
     let event = EventEnvelope {
+        event_id: event_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        schema_version: 2,
         seq,
         t_ms,
+        client_ts_ms,
         kind: payload.kind(),
         payload,
     };

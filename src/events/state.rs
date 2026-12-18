@@ -71,10 +71,7 @@ impl DocumentState {
                 let inserted = utf16_len(text);
                 self.cursor = adjust_offset(self.cursor, *pos, 0, inserted);
                 self.selection = self.selection.map(|(s, e)| {
-                    (
-                        adjust_offset(s, *pos, 0, inserted),
-                        adjust_offset(e, *pos, 0, inserted),
-                    )
+                    (adjust_offset(s, *pos, 0, inserted), adjust_offset(e, *pos, 0, inserted))
                 });
             }
             EventPayload::TextDelete { start, end } => {
@@ -83,41 +80,42 @@ impl DocumentState {
                 let removed = *end - *start;
                 self.cursor = adjust_offset(self.cursor, *start, removed, 0);
                 self.selection = self.selection.map(|(ss, se)| {
-                    (
-                        adjust_offset(ss, *start, removed, 0),
-                        adjust_offset(se, *start, removed, 0),
-                    )
+                    (adjust_offset(ss, *start, removed, 0), adjust_offset(se, *start, removed, 0))
                 });
             }
-            EventPayload::TextReplace { start, end, text } => {
+            EventPayload::TextReplace { start, end, text } | EventPayload::TextPaste { start, end, text } => {
                 let (s, e) = validate_range(&self.text, *start, *end)?;
                 self.text.replace_range(s..e, text);
                 let removed = *end - *start;
                 let inserted = utf16_len(text);
                 self.cursor = adjust_offset(self.cursor, *start, removed, inserted);
                 self.selection = self.selection.map(|(ss, se)| {
-                    (
-                        adjust_offset(ss, *start, removed, inserted),
-                        adjust_offset(se, *start, removed, inserted),
-                    )
+                    (adjust_offset(ss, *start, removed, inserted), adjust_offset(se, *start, removed, inserted))
                 });
             }
             EventPayload::CursorMove { pos } => {
                 validate_utf16_offset(&self.text, *pos)?;
                 self.cursor = *pos;
             }
-            EventPayload::SelectionSet { start, end } => {
-                validate_range(&self.text, *start, *end)?;
-                if start == end {
-                    self.cursor = *start;
+            EventPayload::SelectionSet { anchor, head } => {
+                let (s, e) = if anchor <= head { (*anchor, *head) } else { (*head, *anchor) };
+                validate_range(&self.text, s, e)?;
+                if s == e {
+                    self.cursor = *head;
                     self.selection = None;
                 } else {
-                    self.cursor = *end;
-                    self.selection = Some((*start, *end));
+                    self.cursor = *head;
+                    self.selection = Some((s, e));
                 }
             }
-            EventPayload::SessionStart {} | EventPayload::SessionEnd {} => {
-                // No document-state mutation; markers for replay/session lifecycle.
+            EventPayload::SelectionClear => {
+                self.selection = None;
+            }
+            EventPayload::HistoryUndo
+            | EventPayload::HistoryRedo
+            | EventPayload::EditorStart
+            | EventPayload::EditorEnd => {
+                // Contract present; text-effect replay for undo/redo to be enriched in editor milestone.
             }
         }
         Ok(())
@@ -217,8 +215,11 @@ mod tests {
 
     fn env(seq: u64, t_ms: u64, payload: EventPayload) -> EventEnvelope {
         EventEnvelope {
+            event_id: format!("e{seq}"),
+            schema_version: 2,
             seq,
             t_ms,
+            client_ts_ms: Some(t_ms),
             kind: payload.kind(),
             payload,
         }
@@ -227,7 +228,7 @@ mod tests {
     #[test]
     fn replay_builds_document_deterministically() {
         let events = vec![
-            env(0, 0, EventPayload::SessionStart {}),
+            env(0, 0, EventPayload::EditorStart),
             env(
                 1,
                 10,
@@ -254,7 +255,7 @@ mod tests {
                 },
             ),
             env(5, 50, EventPayload::CursorMove { pos: 6 }),
-            env(6, 60, EventPayload::SessionEnd {}),
+            env(6, 60, EventPayload::EditorEnd),
         ];
 
         let a = replay(&events).unwrap();
@@ -326,8 +327,8 @@ mod tests {
     #[test]
     fn rejects_invalid_sequence() {
         let events = vec![
-            env(0, 0, EventPayload::SessionStart {}),
-            env(2, 1, EventPayload::SessionEnd {}),
+            env(0, 0, EventPayload::EditorStart),
+            env(2, 1, EventPayload::EditorEnd),
         ];
         let err = replay(&events).unwrap_err();
         assert_eq!(
@@ -350,7 +351,7 @@ mod tests {
                     text: "abcd".into(),
                 },
             ),
-            env(1, 1, EventPayload::SelectionSet { start: 1, end: 3 }),
+            env(1, 1, EventPayload::SelectionSet { anchor: 1, head: 3 }),
             env(
                 2,
                 2,

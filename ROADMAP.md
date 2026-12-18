@@ -36,7 +36,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
 ### A1 — Foundation realignment (in progress, breaking/dev-reset OK)
 - [x] Step 1 (done): renamed session->performance (code/routes/templates), status model realigned to `draft|scheduled|active|completed|cancelled|trashed` (no `waiting` DB status), new `performances` migration (old 0003-0005 replaced). **DB reset required** (`rm -f data/the-blank-page.db*` then run).
-- [ ] Step 2: event envelope v2 (`event_id`, `schema_version`, `performance_id`, `sequence`, `server_timestamp`, optional `client_timestamp`), idempotency, add `editor.start/end`, `text.paste`, `history.undo/redo` to contract, snapshots table/store.
+- [x] Step 2 (partial): event envelope v2 (`event_id`, `schema_version`, `seq`, `t_ms` server timestamp, optional `client_ts_ms`), idempotent insert by `(log_id,event_id)`, event types extended (`text_paste`, `history_undo/redo`, `editor_start/end`) in contract + state/replay handling, snapshots table added. **DB reset required** again (0002 rewritten). TODO: snapshot write/read logic, full undo/redo text-effect capture, editor.start/end emission.
 - [ ] Step 3: WS author role requires auth; JS alignment/cleanup.
 - [ ] Step 4: minimal auth (single author setup/login/session cookie, guard author routes + author WS).
 - [ ] Tests: transitions, idempotency, deterministic replay, auth guard.

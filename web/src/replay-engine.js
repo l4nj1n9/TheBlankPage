@@ -52,7 +52,8 @@ export function applyEvent(state, event) {
       }
       break;
     }
-    case 'text_replace': {
+    case 'text_replace':
+    case 'text_paste': {
       validateOffset(state.text, p.start);
       validateOffset(state.text, p.end);
       if (p.start > p.end) throw new Error('invalid range');
@@ -88,6 +89,10 @@ export function applyEvent(state, event) {
     }
     case 'session_start':
     case 'session_end':
+    case 'editor_start':
+    case 'editor_end':
+    case 'history_undo':
+    case 'history_redo':
       break;
     default:
       // Unknown kinds ignored for forward-compat? No - better be strict for v1.

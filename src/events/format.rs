@@ -1,9 +1,11 @@
-use crate::events::model::EventEnvelope;
+use super::model::{EventEnvelope, EventPayload};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const EVENT_LOG_FORMAT: &str = "the-blank-page.event-log";
-pub const EVENT_LOG_VERSION: u32 = 1;
+pub const LOG_FORMAT: &str = "the-blank-page.event-log";
+pub const LOG_VERSION: u32 = 2;
+pub const EVENT_LOG_FORMAT: &str = LOG_FORMAT;
+pub const EVENT_LOG_VERSION: u32 = LOG_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventLog {
@@ -12,118 +14,171 @@ pub struct EventLog {
     pub events: Vec<EventEnvelope>,
 }
 
-#[derive(Debug)]
-pub enum FormatError {
-    UnsupportedFormat(String),
-    UnsupportedVersion(u32),
-    Json(serde_json::Error),
-}
-
-impl fmt::Display for FormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedFormat(v) => write!(f, "unsupported format: {v}"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported version: {v}"),
-            Self::Json(e) => write!(f, "json error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for FormatError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Json(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<serde_json::Error> for FormatError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Json(value)
-    }
-}
-
 impl EventLog {
     pub fn new(events: Vec<EventEnvelope>) -> Self {
         Self {
-            format: EVENT_LOG_FORMAT.to_string(),
-            version: EVENT_LOG_VERSION,
+            format: LOG_FORMAT.to_string(),
+            version: LOG_VERSION,
             events,
         }
     }
+}
 
-    pub fn validate(&self) -> Result<(), FormatError> {
-        if self.format != EVENT_LOG_FORMAT {
-            return Err(FormatError::UnsupportedFormat(self.format.clone()));
+#[derive(Debug)]
+pub enum LogError {
+    UnsupportedFormat(String),
+    UnsupportedVersion(u32),
+    InvalidEnvelope(String),
+    InvalidSequence { expected: u64, got: u64 },
+    InvalidKind { seq: u64, expected: String, got: String },
+    InvalidPayload(String),
+}
+
+impl fmt::Display for LogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedFormat(v) => write!(f, "unsupported log format: {v}"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported log version: {v}"),
+            Self::InvalidEnvelope(msg) => write!(f, "invalid event envelope: {msg}"),
+            Self::InvalidSequence { expected, got } => {
+                write!(f, "invalid event sequence: expected {expected}, got {got}")
+            }
+            Self::InvalidKind { seq, expected, got } => {
+                write!(f, "event {seq} kind mismatch: expected {expected}, got {got}")
+            }
+            Self::InvalidPayload(msg) => write!(f, "invalid payload: {msg}"),
         }
-        if self.version != EVENT_LOG_VERSION {
-            return Err(FormatError::UnsupportedVersion(self.version));
+    }
+}
+
+impl std::error::Error for LogError {}
+
+pub fn validate_log(log: &EventLog) -> Result<(), LogError> {
+    if log.format != LOG_FORMAT {
+        return Err(LogError::UnsupportedFormat(log.format.clone()));
+    }
+    if log.version != LOG_VERSION {
+        return Err(LogError::UnsupportedVersion(log.version));
+    }
+    let mut expected_seq = 0_u64;
+    let mut prev_t_ms = 0_u64;
+    for event in &log.events {
+        if event.schema_version != LOG_VERSION {
+            return Err(LogError::InvalidEnvelope(format!(
+                "event {} has unsupported schema_version {}",
+                event.seq, event.schema_version
+            )));
         }
-        Ok(())
+        if event.event_id.trim().is_empty() {
+            return Err(LogError::InvalidEnvelope(format!(
+                "event {} has empty event_id",
+                event.seq
+            )));
+        }
+        if event.seq != expected_seq {
+            return Err(LogError::InvalidSequence {
+                expected: expected_seq,
+                got: event.seq,
+            });
+        }
+        if event.t_ms < prev_t_ms {
+            return Err(LogError::InvalidEnvelope(format!(
+                "event {} has t_ms {} before previous {}",
+                event.seq, event.t_ms, prev_t_ms
+            )));
+        }
+        let expected_kind = event.payload.kind().as_str();
+        let got_kind = event.kind.as_str();
+        if expected_kind != got_kind {
+            return Err(LogError::InvalidKind {
+                seq: event.seq,
+                expected: expected_kind.to_string(),
+                got: got_kind.to_string(),
+            });
+        }
+        validate_payload(&event.payload)?;
+        prev_t_ms = event.t_ms;
+        expected_seq += 1;
     }
+    Ok(())
+}
 
-    pub fn to_json(&self) -> Result<String, FormatError> {
-        self.validate()?;
-        Ok(serde_json::to_string(self)?)
+pub fn validate_payload(payload: &EventPayload) -> Result<(), LogError> {
+    match payload {
+        EventPayload::TextInsert { text, .. } => {
+            if text.is_empty() {
+                return Err(LogError::InvalidPayload("text_insert text is empty".into()));
+            }
+        }
+        EventPayload::TextDelete { start, end } => {
+            if start >= end {
+                return Err(LogError::InvalidPayload("text_delete has empty range".into()));
+            }
+        }
+        EventPayload::TextReplace { start, end, text } | EventPayload::TextPaste { start, end, text } => {
+            if start > end {
+                return Err(LogError::InvalidPayload("text range is invalid".into()));
+            }
+            if start == end && text.is_empty() {
+                return Err(LogError::InvalidPayload("text change is a no-op".into()));
+            }
+        }
+        EventPayload::CursorMove { .. }
+        | EventPayload::SelectionSet { .. }
+        | EventPayload::SelectionClear
+        | EventPayload::HistoryUndo
+        | EventPayload::HistoryRedo
+        | EventPayload::EditorStart
+        | EventPayload::EditorEnd => {}
     }
-
-    pub fn to_json_pretty(&self) -> Result<String, FormatError> {
-        self.validate()?;
-        Ok(serde_json::to_string_pretty(self)?)
-    }
-
-    pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let log: Self = serde_json::from_str(json)?;
-        log.validate()?;
-        Ok(log)
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::model::{EventKind, EventPayload};
+    use crate::events::model::EventKind;
 
-    fn sample_log() -> EventLog {
-        EventLog::new(vec![
-            EventEnvelope {
-                seq: 0,
-                t_ms: 0,
-                kind: EventKind::SessionStart,
-                payload: EventPayload::SessionStart {},
-            },
-            EventEnvelope {
-                seq: 1,
-                t_ms: 120,
-                kind: EventKind::TextInsert,
-                payload: EventPayload::TextInsert {
-                    pos: 0,
-                    text: "Hello".to_string(),
-                },
-            },
-        ])
+    fn ev(seq: u64, t_ms: u64, payload: EventPayload) -> EventEnvelope {
+        EventEnvelope {
+            event_id: format!("e{seq}"),
+            schema_version: LOG_VERSION,
+            seq,
+            t_ms,
+            client_ts_ms: Some(t_ms),
+            kind: payload.kind(),
+            payload,
+        }
     }
 
     #[test]
-    fn json_round_trip() {
-        let log = sample_log();
-        let json = log.to_json().unwrap();
-        let decoded = EventLog::from_json(&json).unwrap();
-        assert_eq!(decoded, log);
+    fn accepts_valid_log() {
+        let log = EventLog::new(vec![
+            ev(0, 0, EventPayload::TextInsert { pos: 0, text: "A".into() }),
+            ev(1, 10, EventPayload::CursorMove { pos: 1 }),
+        ]);
+        validate_log(&log).unwrap();
     }
 
     #[test]
-    fn rejects_unknown_version() {
-        let json = r#"{"format":"the-blank-page.event-log","version":2,"events":[]}"#;
-        let err = EventLog::from_json(json).unwrap_err();
-        assert!(matches!(err, FormatError::UnsupportedVersion(2)));
+    fn rejects_sequence_gap() {
+        let log = EventLog::new(vec![ev(1, 0, EventPayload::SelectionClear)]);
+        let err = validate_log(&log).unwrap_err();
+        assert!(matches!(err, LogError::InvalidSequence { expected: 0, got: 1 }));
     }
 
     #[test]
-    fn rejects_unknown_format() {
-        let json = r#"{"format":"something-else","version":1,"events":[]}"#;
-        let err = EventLog::from_json(json).unwrap_err();
-        assert!(matches!(err, FormatError::UnsupportedFormat(_)));
+    fn rejects_kind_payload_mismatch() {
+        let log = EventLog::new(vec![EventEnvelope {
+            event_id: "e0".into(),
+            schema_version: LOG_VERSION,
+            seq: 0,
+            t_ms: 0,
+            client_ts_ms: None,
+            kind: EventKind::TextDelete,
+            payload: EventPayload::TextInsert { pos: 0, text: "A".into() },
+        }]);
+        let err = validate_log(&log).unwrap_err();
+        assert!(matches!(err, LogError::InvalidKind { .. }));
     }
 }
