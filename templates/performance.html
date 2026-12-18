@@ -1,15 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="hero">
-  <p class="eyebrow">Session</p>
-  <h1>{{ session_title }}</h1>
+  <p class="eyebrow">Performance</p>
+  <h1>{{ performance_title }}</h1>
   <p class="muted">Status: {{ status }}{% if start_at != "" %} · Start: {{ start_at }}{% endif %}{% if end_at != "" %} · End: {{ end_at }}{% endif %}</p>
   {% if description != "" %}<p class="lede">{{ description }}</p>{% endif %}
 </section>
 <section class="status-grid">
   <article class="status-card">
     <h2>Replay / Live</h2>
-    {% if status == "live" %}
+    {% if status == "active" %}
     <p><a href="/replay?log_id={{ log_id }}">Join live</a></p>
     <p class="muted">Share: /replay?log_id={{ log_id }}</p>
     {% else %}
@@ -19,7 +19,7 @@
   </article>
   <article class="status-card">
     <h2>Final text</h2>
-    <p><a href="/sessions/{{ session_id }}/text">Read final text</a></p>
+    <p><a href="/performances/{{ performance_id }}/text">Read final text</a></p>
   </article>
   <article class="status-card">
     <h2>Details</h2>

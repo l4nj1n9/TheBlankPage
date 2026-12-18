@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Author</p>
+  <h1>New performance</h1>
+  <p class="lede">Create a performance. Only the title is required; you can configure the rest now or before going live.</p>
+</section>
+
+<section class="form-card">
+  <form method="post" action="/performances" class="form-stack">
+    <div class="field">
+      <label for="title">Title <span class="req">*</span></label>
+      <input id="title" type="text" name="title" required placeholder="Performance title" />
+    </div>
+
+    <div class="field">
+      <label for="description">Description</label>
+      <textarea id="description" name="description" rows="4" placeholder="Optional context for readers"></textarea>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="planned_start_at">Planned start (optional)</label>
+        <input id="planned_start_at" type="text" name="planned_start_at" placeholder="2026-12-20T18:00:00Z" />
+        <p class="help">UTC, RFC3339 format.</p>
+      </div>
+      <div class="field">
+        <label for="planned_duration_minutes">Duration (minutes, optional)</label>
+        <input id="planned_duration_minutes" type="number" name="planned_duration_minutes" min="1" placeholder="60" />
+      </div>
+    </div>
+
+    <fieldset class="field-group">
+      <legend>Writing target (optional)</legend>
+      <div class="field-row">
+        <div class="field">
+          <label for="target_kind">Target type</label>
+          <select id="target_kind" name="target_kind">
+            <option value="">None</option>
+            <option value="characters">Characters</option>
+            <option value="words">Words</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="target_value">Target value</label>
+          <input id="target_value" type="number" name="target_value" min="1" placeholder="1000" />
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="field-group">
+      <legend>Options</legend>
+      <label class="check"><input type="checkbox" name="end_at_scheduled_time" value="true" /> <span>End at scheduled time (auto-complete)</span></label>
+      <label class="check"><input type="checkbox" name="start_at_time" value="true" /> <span>Start at planned time (best effort)</span></label>
+      <label class="check"><input type="checkbox" name="show_spectator_count" value="true" checked /> <span>Show spectator count to viewers</span></label>
+      <label class="check"><input type="checkbox" name="published" value="true" checked /> <span>Public (visible on homepage/list)</span></label>
+      <label class="check"><input type="checkbox" name="scheduled" value="true" /> <span>Mark as scheduled</span></label>
+    </fieldset>
+
+    <div class="form-actions">
+      <button type="submit" class="btn-primary">Create performance</button>
+      <a class="muted" href="/author">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

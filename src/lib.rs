@@ -2,6 +2,8 @@ pub mod config;
 pub mod db;
 pub mod events;
 pub mod live;
+pub mod performance;
+pub mod performance_store;
 pub mod routes;
-pub mod sessions;
-pub mod sessions_store;
+
+pub use config::Config;

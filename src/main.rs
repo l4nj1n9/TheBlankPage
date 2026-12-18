@@ -51,35 +51,31 @@ async fn main() {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             interval.tick().await;
-            let _ = the_blank_page::sessions_store::promote_scheduled_to_waiting(&tick_pool).await;
-            match the_blank_page::sessions_store::complete_expired_sessions(&tick_pool).await {
+            match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await
+            {
                 Ok(0) => {}
-                Ok(n) => tracing::info!(count = n, "auto-completed expired sessions"),
-                Err(err) => tracing::error!(%err, "session expiry tick failed"),
+                Ok(n) => tracing::info!(count = n, "auto-completed expired performances"),
+                Err(err) => tracing::error!(%err, "performance expiry tick failed"),
             }
 
-            // For unbounded live sessions, auto-complete after disconnect grace.
-            if let Ok(live) = the_blank_page::sessions_store::list_live_sessions(&tick_pool).await {
-                for session in live {
-                    if session.end_at.is_some() {
-                        continue; // bounded: wait for planned end
+            if let Ok(active) =
+                the_blank_page::performance_store::list_active_performances(&tick_pool).await
+            {
+                for perf in active {
+                    if perf.planned_duration_seconds.is_some() && perf.planned_start_at.is_some() {
+                        continue;
                     }
                     if let Some(disconnected_at) =
-                        tick_hub.author_disconnected_since(&session.log_id).await
+                        tick_hub.author_disconnected_since(&perf.log_id).await
                     {
                         if disconnected_at.elapsed() >= std::time::Duration::from_secs(grace) {
-                            match the_blank_page::sessions_store::end_session(
-                                &tick_pool,
-                                &session.id,
+                            match the_blank_page::performance_store::end_performance(
+                                &tick_pool, &perf.id,
                             )
                             .await
                             {
-                                Ok(_) => {
-                                    tracing::info!(session_id = %session.id, "auto-completed unbounded session after disconnect grace")
-                                }
-                                Err(err) => {
-                                    tracing::error!(%err, session_id = %session.id, "failed to auto-complete unbounded session")
-                                }
+                                Ok(_) => tracing::info!(performance_id = %perf.id, "auto-completed unbounded performance after disconnect grace"),
+                                Err(err) => tracing::error!(%err, performance_id = %perf.id, "failed to auto-complete unbounded performance"),
                             }
                         }
                     }
@@ -90,63 +86,35 @@ async fn main() {
 
     let app = routes::router(&config, state).layer(TraceLayer::new_for_http());
 
-    let addr: SocketAddr = config.socket_addr();
+    let addr = SocketAddr::from((config.host.parse::<std::net::IpAddr>().unwrap(), config.port));
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => {
-            tracing::error!(%err, %addr, "failed to bind");
+            tracing::error!(%err, %addr, "failed to bind listener");
             std::process::exit(1);
         }
     };
 
-    tracing::info!(%addr, "listening");
+    tracing::info!("listening on http://{addr}");
 
     if let Err(err) = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
     {
         tracing::error!(%err, "server error");
-        std::process::exit(1);
     }
 }
 
-fn sqlite_parent_dir(database_url: &str) -> Option<std::path::PathBuf> {
-    let path = database_url.strip_prefix("sqlite:")?;
-    if path == ":memory:" || path.starts_with(":memory:") || path.starts_with("file::memory:") {
+fn sqlite_parent_dir(url: &str) -> Option<std::path::PathBuf> {
+    let path = url.strip_prefix("sqlite:")?;
+    let path = path.split('?').next().unwrap_or(path);
+    if path == ":memory:" || path.is_empty() {
         return None;
     }
-    let path = path.trim_start_matches("//");
-    let path = std::path::Path::new(path);
-    let parent = path.parent()?;
-    if parent.as_os_str().is_empty() {
-        None
-    } else {
-        Some(parent.to_path_buf())
-    }
+    std::path::Path::new(path).parent().map(|p| p.to_path_buf())
 }
 
 async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-
+    let _ = tokio::signal::ctrl_c().await;
     tracing::info!("shutdown signal received");
 }

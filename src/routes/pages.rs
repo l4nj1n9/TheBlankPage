@@ -1,5 +1,5 @@
 use crate::live::AppState;
-use crate::sessions_store;
+use crate::performance_store;
 use askama::Template;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -24,39 +24,38 @@ pub struct RecentItem {
 }
 
 pub async fn home(State(state): State<AppState>) -> Response {
-    let live = sessions_store::get_live_session(&state.db)
+    let live = performance_store::get_active_performance(&state.db)
         .await
         .ok()
         .flatten()
-        .filter(|s| s.published);
-    let next = sessions_store::next_scheduled_session(&state.db)
+        .filter(|p| p.published);
+    let next = performance_store::next_scheduled_performance(&state.db)
         .await
         .ok()
-        .flatten()
-        .filter(|s| s.published);
-    let recent = sessions_store::recent_completed_sessions(&state.db, 5)
+        .flatten();
+    let recent = performance_store::recent_completed_performances(&state.db, 5)
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| s.published)
+        .filter(|p| p.published)
         .collect::<Vec<_>>();
 
     let template = HomeTemplate {
         title: "The Blank Page",
-        live_title: live.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
-        live_id: live.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
-        live_log_id: live.as_ref().map(|s| s.log_id.clone()).unwrap_or_default(),
-        next_title: next.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
+        live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+        live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
+        next_title: next.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
         next_when: next
             .as_ref()
-            .and_then(|s| s.start_at.clone())
+            .and_then(|p| p.planned_start_at.clone())
             .unwrap_or_default(),
         recent: recent
             .into_iter()
-            .map(|s| RecentItem {
-                id: s.id,
-                title: s.title,
-                when: s.actual_ended_at.or(s.end_at).unwrap_or_default(),
+            .map(|p| RecentItem {
+                id: p.id,
+                title: p.title,
+                when: p.actual_ended_at.or(p.planned_start_at).unwrap_or_default(),
             })
             .collect(),
     };
@@ -94,15 +93,15 @@ struct AuthorDashboardTemplate {
 }
 
 pub async fn author_dashboard(State(state): State<AppState>) -> Response {
-    let live = sessions_store::get_live_session(&state.db)
+    let live = performance_store::get_active_performance(&state.db)
         .await
         .ok()
         .flatten();
     let tpl = AuthorDashboardTemplate {
         title: "Author dashboard",
-        live_id: live.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
-        live_title: live.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
-        live_log_id: live.as_ref().map(|s| s.log_id.clone()).unwrap_or_default(),
+        live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+        live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
     };
     match tpl.render() {
         Ok(html) => Html(html).into_response(),

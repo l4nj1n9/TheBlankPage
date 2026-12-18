@@ -40,7 +40,9 @@ Run the app:
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author` (create/list sessions). Session-bound editor: `/author/sessions/{id}`. New session: `http://127.0.0.1:3000/sessions/new`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
+The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author` (create/list performances). Performance editor: `/author/performances/{id}`. New performance: `http://127.0.0.1:3000/performances/new`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
+
+> **DB reset required after this realignment step** (migrations were squashed): `rm -f data/the-blank-page.db*` then run again.
 
 Useful checks:
 

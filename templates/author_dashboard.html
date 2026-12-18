@@ -9,21 +9,21 @@
 <section class="status-grid" aria-label="Author actions">
   <article class="status-card">
     <h2>Create</h2>
-    <p><a href="/sessions/new">New session</a></p>
+    <p><a href="/performances/new">New session</a></p>
     <p class="muted"><a href="/author/editor">Open legacy editor (live channel)</a></p>
   </article>
   <article class="status-card">
     <h2>Sessions</h2>
-    <p><a href="/author/sessions">All sessions</a></p>
-    <p class="muted">Drafts, scheduled, live, completed.</p>
+    <p><a href="/author/performances">All performances</a></p>
+    <p class="muted">Drafts, scheduled, active, completed.</p>
   </article>
   <article class="status-card">
     <h2>Live now</h2>
     {% if live_id != "" %}
-    <p><a href="/author/sessions/{{ live_id }}">{{ live_title }}</a></p>
+    <p><a href="/author/performances/{{ live_id }}">{{ live_title }}</a></p>
     <p class="muted"><a href="/replay?log_id={{ live_log_id }}">Open live replay</a></p>
     {% else %}
-    <p class="muted">No live session.</p>
+    <p class="muted">No live performance.</p>
     {% endif %}
   </article>
 </section>

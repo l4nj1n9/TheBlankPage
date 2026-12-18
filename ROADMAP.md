@@ -34,13 +34,12 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - Make `specification/` the explicit source of truth; mark root spec superseded.
 - Update README/ROADMAP to reflect realignment.
 
-### A1 — Foundation realignment (next, breaking/dev-reset OK)
-- Model/status: `performance` with statuses `draft|scheduled|active|completed|cancelled|trashed` (no `waiting` DB status; waiting is derived/public page state).
-- Event envelope v2: `event_id`, `schema_version`, `performance_id`, `sequence`, `server_timestamp`, optional `client_timestamp`, typed payloads; add `editor.start/end`, `text.paste`, `history.undo/redo` to contract; idempotent accept.
-- Snapshots table/store.
-- Routes/templates/JS renamed to performance terminology; WS author role requires auth.
-- Minimal auth: single author setup/login/session cookie, guard author routes + author WS.
-- Tests: transitions, idempotency, deterministic replay, auth guard.
+### A1 — Foundation realignment (in progress, breaking/dev-reset OK)
+- [x] Step 1 (done): renamed session->performance (code/routes/templates), status model realigned to `draft|scheduled|active|completed|cancelled|trashed` (no `waiting` DB status), new `performances` migration (old 0003-0005 replaced). **DB reset required** (`rm -f data/the-blank-page.db*` then run).
+- [ ] Step 2: event envelope v2 (`event_id`, `schema_version`, `performance_id`, `sequence`, `server_timestamp`, optional `client_timestamp`), idempotency, add `editor.start/end`, `text.paste`, `history.undo/redo` to contract, snapshots table/store.
+- [ ] Step 3: WS author role requires auth; JS alignment/cleanup.
+- [ ] Step 4: minimal auth (single author setup/login/session cookie, guard author routes + author WS).
+- [ ] Tests: transitions, idempotency, deterministic replay, auth guard.
 
 ### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
 - M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope).

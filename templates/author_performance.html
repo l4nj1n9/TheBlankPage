@@ -13,7 +13,7 @@
       </div>
     </header>
     <main class="wrap">
-      <div class="editor-meta" aria-label="Session">
+      <div class="editor-meta" aria-label="Performance">
         <span><strong>{{ title }}</strong></span>
         <span>Status: <strong id="session-status">{{ status }}</strong></span>
         <span>Published: <strong>{{ published }}</strong></span>
@@ -27,19 +27,18 @@
         <span class="status" id="status">Loading editor…</span>
       </div>
 
-      <div id="editor" data-log-id="{{ log_id }}" data-session-id="{{ session_id }}" data-session-status="{{ status }}" data-target-type="{{ target_type }}" data-target-value="{{ target_value }}" data-start-at="{{ start_at }}" data-end-at="{{ end_at }}" data-end-mandatory="{{ end_mandatory }}" data-show-spectator-count="{{ show_spectator_count }}" aria-label="Writing editor"></div>
+      <div id="editor" data-log-id="{{ log_id }}" data-performance-id="{{ performance_id }}" data-session-status="{{ status }}" data-target-type="{{ target_kind }}" data-target-value="{{ target_value }}" data-start-at="{{ planned_start_at }}" data-end-at="" data-end-mandatory="{{ end_at_scheduled_time }}" data-show-spectator-count="{{ show_spectator_count }}" aria-label="Writing editor"></div>
 
       <div class="editor-actions">
         <button type="button" id="export-log">Export event log (JSON)</button>
         <button type="button" id="clear-draft">Clear local draft</button>
-        <form method="post" action="/author/sessions/{{ session_id }}/start" style="display:inline"><button type="submit">Start</button></form>
-        <form method="post" action="/author/sessions/{{ session_id }}/waiting" style="display:inline"><button type="submit">Open waiting room</button></form>
-        <form method="post" action="/author/sessions/{{ session_id }}/end" style="display:inline"><button type="submit">End</button></form>
-        <form method="post" action="/author/sessions/{{ session_id }}/publish" style="display:inline"><button type="submit">Publish</button></form>
-        <form method="post" action="/author/sessions/{{ session_id }}/unpublish" style="display:inline"><button type="submit">Unpublish</button></form>
-        <a class="muted" href="/sessions/{{ session_id }}">Public page</a>
+        <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline"><button type="submit">Start</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><button type="submit">End</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><button type="submit">Publish</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><button type="submit">Unpublish</button></form>
+        <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
-        <span class="muted">Session log: {{ log_id }}</span>
+        <span class="muted">Log: {{ log_id }}</span>
       </div>
     </main>
     <script src="/static/author.js"></script>

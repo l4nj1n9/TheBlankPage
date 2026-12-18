@@ -349,21 +349,24 @@ async fn append_and_broadcast(
     log_id: &str,
     payload: EventPayload,
 ) -> Result<EventEnvelope, String> {
-    if let Some(session) = crate::sessions_store::get_session_by_log_id(&state.db, log_id)
+    if let Some(perf) = crate::performance_store::get_performance_by_log_id(&state.db, log_id)
         .await
         .map_err(|e| e.to_string())?
     {
-        if session.status != crate::sessions::SessionStatus::Live {
-            return Err("session is not live".into());
+        if perf.status != crate::performance::PerformanceStatus::Active {
+            return Err("performance is not active".into());
         }
-        if session.end_mandatory {
-            if let Some(end_at) = &session.end_at {
-                if let Ok(end) = time::OffsetDateTime::parse(
-                    end_at,
+        if perf.end_at_scheduled_time {
+            if let (Some(start_at), Some(dur)) =
+                (&perf.planned_start_at, perf.planned_duration_seconds)
+            {
+                if let Ok(start) = time::OffsetDateTime::parse(
+                    start_at,
                     &time::format_description::well_known::Rfc3339,
                 ) {
+                    let end = start + time::Duration::seconds(dur);
                     if time::OffsetDateTime::now_utc() >= end {
-                        return Err("session has reached mandatory end".into());
+                        return Err("performance has reached mandatory end".into());
                     }
                 }
             }

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Author</p>
+  <h1>Performances</h1>
+  <p class="lede"><a href="/performances/new">Create a new performance</a></p>
+</section>
+<section>
+  {% if performances.is_empty() %}
+  <p class="muted">No performances yet.</p>
+  {% else %}
+  <ul>
+    {% for p in performances %}
+    <li>
+      <a href="/author/performances/{{ p.id }}">{{ p.title }}</a>
+      <span class="muted">— {{ p.status }} — published: {{ p.published }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,389 @@
+use crate::performance::{
+    CreatePerformanceInput, Performance, PerformanceError, PerformanceStatus, TargetKind,
+};
+use sqlx::SqlitePool;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+fn now_rfc3339() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn parse_time(s: &str) -> Result<OffsetDateTime, PerformanceError> {
+    OffsetDateTime::parse(s, &Rfc3339)
+        .map_err(|e| PerformanceError::InvalidInput(format!("invalid datetime '{s}': {e}")))
+}
+
+fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, PerformanceError> {
+    use sqlx::Row;
+    let status_str: String = row.get("status");
+    let status = PerformanceStatus::parse(&status_str).ok_or_else(|| {
+        PerformanceError::InvalidInput(format!("unknown status: {status_str}"))
+    })?;
+    let target_kind_str: Option<String> = row.get("target_kind");
+    let target_kind = match target_kind_str {
+        Some(s) => Some(TargetKind::parse(&s).ok_or_else(|| {
+            PerformanceError::InvalidInput(format!("unknown target_kind: {s}"))
+        })?),
+        None => None,
+    };
+    Ok(Performance {
+        id: row.get("id"),
+        title: row.get("title"),
+        description: row.get("description"),
+        status,
+        planned_start_at: row.get("planned_start_at"),
+        planned_duration_seconds: row.get("planned_duration_seconds"),
+        target_kind,
+        target_value: row.get("target_value"),
+        published: row.get::<i64, _>("published") != 0,
+        start_at_time: row.get::<i64, _>("start_at_time") != 0,
+        end_at_scheduled_time: row.get::<i64, _>("end_at_scheduled_time") != 0,
+        cancel_message: row.get("cancel_message"),
+        actual_started_at: row.get("actual_started_at"),
+        actual_ended_at: row.get("actual_ended_at"),
+        final_text: row.get("final_text"),
+        final_text_published: row.get::<i64, _>("final_text_published") != 0,
+        replay_public: row.get::<i64, _>("replay_public") != 0,
+        show_spectator_count: row.get::<i64, _>("show_spectator_count") != 0,
+        log_id: row.get("log_id"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        trashed_at: row.get("trashed_at"),
+        state_before_trash: row.get("state_before_trash"),
+    })
+}
+
+pub async fn create_performance(
+    pool: &SqlitePool,
+    input: CreatePerformanceInput,
+) -> Result<Performance, PerformanceError> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(PerformanceError::InvalidInput("title is required".into()));
+    }
+    let description = input.description.unwrap_or_default();
+    let planned_start_at = input
+        .planned_start_at
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref s) = planned_start_at {
+        parse_time(s)?;
+    }
+    let planned_duration_seconds = match input.planned_duration_minutes {
+        Some(m) if m > 0 => Some(m * 60),
+        Some(_) => {
+            return Err(PerformanceError::InvalidInput(
+                "planned_duration_minutes must be positive".into(),
+            ))
+        }
+        None => None,
+    };
+    let (target_kind, target_value) = match (input.target_kind, input.target_value) {
+        (Some(t), Some(v)) if v > 0 => (Some(t), Some(v)),
+        (None, None) => (None, None),
+        (Some(_), Some(_)) => {
+            return Err(PerformanceError::InvalidInput(
+                "target_value must be positive".into(),
+            ))
+        }
+        _ => {
+            return Err(PerformanceError::InvalidInput(
+                "target_kind and target_value must be set together".into(),
+            ))
+        }
+    };
+    let end_at_scheduled_time = input.end_at_scheduled_time.unwrap_or(false);
+    if end_at_scheduled_time && (planned_start_at.is_none() || planned_duration_seconds.is_none()) {
+        return Err(PerformanceError::InvalidInput(
+            "end_at_scheduled_time requires planned_start_at and duration".into(),
+        ));
+    }
+    let status = if input.scheduled.unwrap_or(false) {
+        PerformanceStatus::Scheduled
+    } else {
+        PerformanceStatus::Draft
+    };
+    let id = Uuid::new_v4().to_string();
+    let log_id = format!("performance-{id}");
+    let now = now_rfc3339();
+    let show_spectator_count = input.show_spectator_count.unwrap_or(true);
+    let published = input.published.unwrap_or(false);
+    let start_at_time = input.start_at_time.unwrap_or(false);
+
+    sqlx::query(
+        "INSERT INTO performances (
+            id,title,description,status,planned_start_at,planned_duration_seconds,
+            target_kind,target_value,published,start_at_time,end_at_scheduled_time,
+            cancel_message,actual_started_at,actual_ended_at,final_text,final_text_published,
+            replay_public,show_spectator_count,log_id,created_at,updated_at,trashed_at,state_before_trash
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,NULL,NULL,NULL,0,0,?12,?13,?14,?14,NULL,NULL)"
+    )
+    .bind(&id)
+    .bind(&title)
+    .bind(&description)
+    .bind(status.as_str())
+    .bind(&planned_start_at)
+    .bind(planned_duration_seconds)
+    .bind(target_kind.map(|t| t.as_str()))
+    .bind(target_value)
+    .bind(if published { 1i64 } else { 0i64 })
+    .bind(if start_at_time { 1i64 } else { 0i64 })
+    .bind(if end_at_scheduled_time { 1i64 } else { 0i64 })
+    .bind(if show_spectator_count { 1i64 } else { 0i64 })
+    .bind(&log_id)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    get_performance(pool, &id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn get_performance(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query("SELECT * FROM performances WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    match row {
+        Some(r) => Ok(Some(row_to_performance(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn get_performance_by_log_id(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query("SELECT * FROM performances WHERE log_id = ?1")
+        .bind(log_id)
+        .fetch_optional(pool)
+        .await?;
+    match row {
+        Some(r) => Ok(Some(row_to_performance(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn list_performances(pool: &SqlitePool) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query("SELECT * FROM performances ORDER BY created_at DESC")
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(row_to_performance).collect()
+}
+
+async fn update_status(
+    pool: &SqlitePool,
+    id: &str,
+    from: PerformanceStatus,
+    to: PerformanceStatus,
+) -> Result<Performance, PerformanceError> {
+    if !from.can_transition_to(to) {
+        return Err(PerformanceError::InvalidTransition { from, to });
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status=?1, updated_at=?2 WHERE id=?3 AND status=?4",
+    )
+    .bind(to.as_str())
+    .bind(&now)
+    .bind(id)
+    .bind(from.as_str())
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn start_performance(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    match perf.status {
+        PerformanceStatus::Draft | PerformanceStatus::Scheduled => {}
+        s => {
+            return Err(PerformanceError::InvalidTransition {
+                from: s,
+                to: PerformanceStatus::Active,
+            })
+        }
+    }
+    let active_count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM performances WHERE status = 'active'")
+            .fetch_one(pool)
+            .await?;
+    if active_count.0 > 0 {
+        return Err(PerformanceError::Conflict(
+            "another performance is already active".into(),
+        ));
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status='active', actual_started_at=COALESCE(actual_started_at, ?1), updated_at=?1 WHERE id=?2 AND status IN ('draft','scheduled')",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn end_performance(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if perf.status != PerformanceStatus::Active {
+        return Err(PerformanceError::InvalidTransition {
+            from: perf.status,
+            to: PerformanceStatus::Completed,
+        });
+    }
+    let final_text = compute_final_text(pool, &perf.log_id).await?;
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'",
+    )
+    .bind(&now)
+    .bind(&final_text)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn set_published(
+    pool: &SqlitePool,
+    id: &str,
+    published: bool,
+) -> Result<Performance, PerformanceError> {
+    let now = now_rfc3339();
+    let res = sqlx::query("UPDATE performances SET published=?1, updated_at=?2 WHERE id=?3")
+        .bind(if published { 1i64 } else { 0i64 })
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::NotFound);
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn get_active_performance(
+    pool: &SqlitePool,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query(
+        "SELECT * FROM performances WHERE status='active' ORDER BY actual_started_at DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        Some(r) => Ok(Some(row_to_performance(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn next_scheduled_performance(
+    pool: &SqlitePool,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query("SELECT * FROM performances WHERE status='scheduled' AND published=1 ORDER BY COALESCE(planned_start_at, created_at) ASC LIMIT 1")
+        .fetch_optional(pool).await?;
+    match row {
+        Some(r) => Ok(Some(row_to_performance(r)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn recent_completed_performances(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query("SELECT * FROM performances WHERE status='completed' ORDER BY COALESCE(actual_ended_at, updated_at) DESC LIMIT ?1")
+        .bind(limit).fetch_all(pool).await?;
+    rows.into_iter().map(row_to_performance).collect()
+}
+
+async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, PerformanceError> {
+    let evs = crate::events::store::read_events(pool, log_id)
+        .await
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    let state = crate::events::state::replay(&evs)
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    Ok(state.text)
+}
+
+pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, PerformanceError> {
+    let now = now_rfc3339();
+    // End performances whose planned end (start + duration) has passed and end_at_scheduled_time is set.
+    let rows = sqlx::query(
+        "SELECT id, log_id, planned_start_at, planned_duration_seconds FROM performances
+         WHERE status='active' AND end_at_scheduled_time=1 AND planned_start_at IS NOT NULL AND planned_duration_seconds IS NOT NULL"
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut count = 0u64;
+    let now_dt = OffsetDateTime::parse(&now, &Rfc3339).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    for row in rows {
+        use sqlx::Row;
+        let id: String = row.get("id");
+        let log_id: String = row.get("log_id");
+        let start: String = row.get("planned_start_at");
+        let dur: i64 = row.get("planned_duration_seconds");
+        let Ok(start_dt) = OffsetDateTime::parse(&start, &Rfc3339) else { continue; };
+        let end_dt = start_dt + Duration::seconds(dur);
+        if now_dt < end_dt { continue; }
+        let final_text = compute_final_text(pool, &log_id).await.unwrap_or_default();
+        let res = sqlx::query(
+            "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'"
+        )
+        .bind(&now)
+        .bind(&final_text)
+        .bind(&id)
+        .execute(pool)
+        .await?;
+        count += res.rows_affected();
+    }
+    Ok(count)
+}
+
+pub async fn list_active_performances(pool: &SqlitePool) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query("SELECT * FROM performances WHERE status='active'")
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(row_to_performance).collect()
+}

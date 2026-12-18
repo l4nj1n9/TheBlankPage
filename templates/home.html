@@ -14,33 +14,33 @@
   <article class="status-card">
     <h2>Live now</h2>
     {% if live_id != "" %}
-    <p><a href="/sessions/{{ live_id }}">{{ live_title }}</a></p>
+    <p><a href="/performances/{{ live_id }}">{{ live_title }}</a></p>
     <p class="muted"><a href="/replay?log_id={{ live_log_id }}">Join live</a></p>
     {% else %}
-    <p class="muted">No live session at the moment.</p>
+    <p class="muted">No live performance at the moment.</p>
     {% endif %}
   </article>
   <article class="status-card">
-    <h2>Next session</h2>
+    <h2>Next performance</h2>
     {% if next_title != "" %}
     <p>{{ next_title }}</p>
     <p class="muted">{{ next_when }}</p>
     {% else %}
-    <p class="muted">No session scheduled yet.</p>
+    <p class="muted">No performance scheduled yet.</p>
     {% endif %}
   </article>
   <article class="status-card">
-    <h2>Recent sessions</h2>
+    <h2>Recent performances</h2>
     {% if recent.is_empty() %}
-    <p class="muted">Completed sessions will appear here.</p>
+    <p class="muted">Completed performances will appear here.</p>
     {% else %}
     <ul>
       {% for s in recent %}
-      <li><a href="/sessions/{{ s.id }}">{{ s.title }}</a> <span class="muted">{{ s.when }}</span></li>
+      <li><a href="/performances/{{ s.id }}">{{ s.title }}</a> <span class="muted">{{ s.when }}</span></li>
       {% endfor %}
     </ul>
     {% endif %}
-    <p><a href="/sessions">View all sessions</a></p>
+    <p><a href="/performances">View all sessions</a></p>
   </article>
 </section>
 {% endblock %}
