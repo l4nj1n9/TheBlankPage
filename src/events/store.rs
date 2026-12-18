@@ -146,3 +146,26 @@ pub async fn latest_snapshot(pool: &SqlitePool, log_id: &str) -> Result<Option<(
         .bind(log_id).fetch_optional(pool).await?;
     Ok(row.map(|r| (r.get::<i64,_>("seq") as u64, r.get::<String,_>("document_text"))))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::model::{EventEnvelope, EventKind, EventPayload};
+    use sqlx::SqlitePool;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn append_is_idempotent_by_event_id() {
+        let pool = test_pool().await;
+        let e = EventEnvelope { event_id: "e1".into(), schema_version: 2, seq: 0, t_ms: 0, client_ts_ms: None, kind: EventKind::EditorStart, payload: EventPayload::EditorStart };
+        append_event(&pool, "log1", &e).await.unwrap();
+        append_event(&pool, "log1", &e).await.unwrap(); // duplicate
+        let events = read_events(&pool, "log1").await.unwrap();
+        assert_eq!(events.len(), 1);
+    }
+}

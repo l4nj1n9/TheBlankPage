@@ -416,3 +416,54 @@ pub async fn list_active_performances(
         .await?;
     rows.into_iter().map(row_to_performance).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::performance::CreatePerformanceInput;
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn create_start_end_performance() {
+        let pool = test_pool().await;
+        let p = create_performance(&pool, CreatePerformanceInput {
+            title: "Test".into(),
+            description: None,
+            planned_start_at: None,
+            planned_duration_minutes: None,
+            target_kind: None,
+            target_value: None,
+            published: Some(true),
+            start_at_time: None,
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: Some(false),
+        }).await.unwrap();
+        assert_eq!(p.status, PerformanceStatus::Draft);
+
+        let started = start_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(started.status, PerformanceStatus::Active);
+
+        let ended = end_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(ended.status, PerformanceStatus::Completed);
+
+        let events = crate::events::store::read_events(&pool, &ended.log_id).await.unwrap();
+        assert!(events.iter().any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorStart)));
+        assert!(events.iter().any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorEnd)));
+    }
+
+    #[tokio::test]
+    async fn cannot_start_two_active_performances() {
+        let pool = test_pool().await;
+        let a = create_performance(&pool, CreatePerformanceInput { title: "A".into(), description: None, planned_start_at: None, planned_duration_minutes: None, target_kind: None, target_value: None, published: Some(true), start_at_time: None, end_at_scheduled_time: None, show_spectator_count: None, scheduled: None }).await.unwrap();
+        let b = create_performance(&pool, CreatePerformanceInput { title: "B".into(), description: None, planned_start_at: None, planned_duration_minutes: None, target_kind: None, target_value: None, published: Some(true), start_at_time: None, end_at_scheduled_time: None, show_spectator_count: None, scheduled: None }).await.unwrap();
+        start_performance(&pool, &a.id).await.unwrap();
+        let err = start_performance(&pool, &b.id).await.unwrap_err();
+        assert!(matches!(err, PerformanceError::Conflict(_)));
+    }
+}
