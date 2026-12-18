@@ -2,27 +2,20 @@
 
 A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
 
-> Status: early development (Phase 6 — session management, in progress). See [SPECIFICATION.md](SPECIFICATION.md) for the functional/technical reference and [ROADMAP.md](ROADMAP.md) for handoff/status/next steps.
+> Status: early prototype — **realignment in progress** against the canonical spec package. See [`specification/`](specification/README.md) (source of truth) and [ROADMAP.md](ROADMAP.md).
 
-## What it is (planned)
+## Current state (prototype, being realigned)
 
-- An author writes live; spectators follow the writing process as editing events (not a screen capture).
-- The same replay engine renders a recorded event log and a live event stream.
-- The final text remains accessible independently of the replay.
-- Public calendar (ICS), archives, and session notifications.
+Implemented prototype pieces (to be aligned with `specification/`):
 
-## Current state
+- **Foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
+- **Event engine (v1 prototype)**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
+- **Author editor (prototype)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation, local draft autosave/restore (`localStorage`), JSON event-log export.
+- **Replay engine (prototype)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
+- **Live distribution (prototype)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq`.
+- **Session/performance management (prototype)**: sessions table/model/state machine (`draft/scheduled/waiting/live/completed`), session creation + author session page, session-bound WS log, basic target/time/spectator indicators.
 
-Implemented:
-
-- **Phase 1 — foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
-- **Phase 2 — event engine**: versioned event-log format (`the-blank-page.event-log`, v1, JSON), event model (text insert/delete/replace, cursor/selection, session start/end), deterministic document-state reconstruction (Markdown source, UTF-16 code-unit offsets), SQLite append-only persistence, tests.
-- **Phase 3 — author editor (MVP)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation (text + cursor/selection moves, v1 log), local draft autosave/restore (`localStorage`), JSON event-log export.
-- **Phase 4 — replay engine (MVP)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
-- **Phase 5 — live distribution (MVP)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq` (no reload). Minimal `log_id=live` channel (no full session model yet).
-- **Phase 6 — session management (in progress)**: sessions table/model/state machine (`draft/scheduled/waiting/live/completed`), session creation + author session page, session-bound WS log, basic target/time/spectator indicators.
-
-Not implemented yet: calendar/mailing, auth (author pages are currently unprotected — do not expose publicly), richer archives/stats.
+Known gaps vs canonical spec: auth/author protection, performance lifecycle/status model, event envelope (`event_id`/schema version/idempotency/snapshots/undo/paste/start/end), waiting page/countdown, cancellation/trash, RSS/ICS, notifications, stats, accessibility/security hardening. See `specification/IMPLEMENTATION_PLAN.md`.
 
 ## Development
 

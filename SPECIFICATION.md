@@ -1,3 +1,5 @@
+> **SUPERSEDED** — This document is the early draft specification. The canonical specification package is now in [`specification/`](specification/README.md). This file is kept for historical reference.
+
 # The Blank Page
 
 ## Functional and Technical Specification
