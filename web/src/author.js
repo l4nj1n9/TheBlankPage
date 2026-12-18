@@ -177,7 +177,7 @@ async function main() {
   }
   function updateTimer() {
     if (!timerEl) return;
-    if (!endAt) { timerEl.textContent = sessionStatus ? `Session: ${sessionStatus}` : ''; return; }
+    if (!endAt) { timerEl.textContent = sessionStatus ? `Status: ${sessionStatus}` : ''; return; }
     const end = Date.parse(endAt);
     if (Number.isNaN(end)) return;
     const rem = Math.max(0, Math.floor((end - Date.now()) / 1000));
