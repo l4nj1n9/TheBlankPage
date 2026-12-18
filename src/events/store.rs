@@ -19,10 +19,22 @@ impl std::fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
-impl From<sqlx::Error> for StoreError { fn from(e: sqlx::Error) -> Self { Self::Db(e) } }
-impl From<serde_json::Error> for StoreError { fn from(e: serde_json::Error) -> Self { Self::Json(e) } }
+impl From<sqlx::Error> for StoreError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Db(e)
+    }
+}
+impl From<serde_json::Error> for StoreError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
+}
 
-pub async fn append_event(pool: &SqlitePool, log_id: &str, event: &EventEnvelope) -> Result<(), StoreError> {
+pub async fn append_event(
+    pool: &SqlitePool,
+    log_id: &str,
+    event: &EventEnvelope,
+) -> Result<(), StoreError> {
     let payload = serde_json::to_string(&event.payload)?;
     // Idempotent on (log_id, event_id): duplicates are ignored.
     sqlx::query(
@@ -43,7 +55,10 @@ pub async fn append_event(pool: &SqlitePool, log_id: &str, event: &EventEnvelope
     Ok(())
 }
 
-pub async fn read_events(pool: &SqlitePool, log_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
+pub async fn read_events(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<Vec<EventEnvelope>, StoreError> {
     let rows = sqlx::query(
         "SELECT seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload FROM event_log_events WHERE log_id = ?1 ORDER BY seq ASC"
     )
@@ -53,7 +68,11 @@ pub async fn read_events(pool: &SqlitePool, log_id: &str) -> Result<Vec<EventEnv
     rows.into_iter().map(row_to_event).collect()
 }
 
-pub async fn read_events_from(pool: &SqlitePool, log_id: &str, from_seq: i64) -> Result<Vec<EventEnvelope>, StoreError> {
+pub async fn read_events_from(
+    pool: &SqlitePool,
+    log_id: &str,
+    from_seq: i64,
+) -> Result<Vec<EventEnvelope>, StoreError> {
     let rows = sqlx::query(
         "SELECT seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload FROM event_log_events WHERE log_id = ?1 AND seq >= ?2 ORDER BY seq ASC"
     )
@@ -65,10 +84,12 @@ pub async fn read_events_from(pool: &SqlitePool, log_id: &str, from_seq: i64) ->
 }
 
 pub async fn next_seq(pool: &SqlitePool, log_id: &str) -> Result<u64, StoreError> {
-    let row = sqlx::query("SELECT COALESCE(MAX(seq), -1) as max_seq FROM event_log_events WHERE log_id = ?1")
-        .bind(log_id)
-        .fetch_one(pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT COALESCE(MAX(seq), -1) as max_seq FROM event_log_events WHERE log_id = ?1",
+    )
+    .bind(log_id)
+    .fetch_one(pool)
+    .await?;
     let max_seq: i64 = row.get("max_seq");
     Ok((max_seq + 1) as u64)
 }

@@ -72,7 +72,10 @@ pub async fn home(State(state): State<AppState>) -> Response {
 #[template(path = "author.html")]
 struct AuthorTemplate;
 
-pub async fn author() -> Response {
+pub async fn author(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
     let template = AuthorTemplate;
     match template.render() {
         Ok(html) => Html(html).into_response(),
@@ -92,7 +95,13 @@ struct AuthorDashboardTemplate {
     live_log_id: String,
 }
 
-pub async fn author_dashboard(State(state): State<AppState>) -> Response {
+pub async fn author_dashboard(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
     let live = performance_store::get_active_performance(&state.db)
         .await
         .ok()

@@ -149,11 +149,18 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state, query.log_id))
+    let token = crate::auth::cookie_value(&headers);
+    ws.on_upgrade(move |socket| handle_socket(socket, state, query.log_id, token))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, log_id: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    log_id: String,
+    auth_token: Option<String>,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Wait for hello
@@ -184,7 +191,26 @@ async fn handle_socket(socket: WebSocket, state: AppState, log_id: String) {
 
     match role.as_str() {
         "spectator" => run_spectator(ws_tx, ws_rx, state, log_id, last_seq).await,
-        "author" => run_author(ws_tx, ws_rx, state, log_id).await,
+        "author" => {
+            let ok = match auth_token.as_deref() {
+                Some(t) => matches!(
+                    crate::auth::user_from_token(&state.db, t).await,
+                    Ok(Some(_))
+                ),
+                None => false,
+            };
+            if !ok {
+                let _ = send_json(
+                    &mut ws_tx,
+                    &ServerMsg::Error {
+                        message: "unauthorized".into(),
+                    },
+                )
+                .await;
+                return;
+            }
+            run_author(ws_tx, ws_rx, state, log_id).await
+        }
         _ => {
             let _ = send_json(
                 &mut ws_tx,
@@ -308,7 +334,11 @@ async fn run_author(
             }
         };
         match parsed {
-            ClientMsg::AuthorEvent { event_id, client_ts_ms, payload } => {
+            ClientMsg::AuthorEvent {
+                event_id,
+                client_ts_ms,
+                payload,
+            } => {
                 match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
                     Ok(event) => {
                         let seq = event.seq;

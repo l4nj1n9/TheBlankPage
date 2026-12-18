@@ -29,8 +29,15 @@ pub enum LogError {
     UnsupportedFormat(String),
     UnsupportedVersion(u32),
     InvalidEnvelope(String),
-    InvalidSequence { expected: u64, got: u64 },
-    InvalidKind { seq: u64, expected: String, got: String },
+    InvalidSequence {
+        expected: u64,
+        got: u64,
+    },
+    InvalidKind {
+        seq: u64,
+        expected: String,
+        got: String,
+    },
     InvalidPayload(String),
 }
 
@@ -44,7 +51,10 @@ impl fmt::Display for LogError {
                 write!(f, "invalid event sequence: expected {expected}, got {got}")
             }
             Self::InvalidKind { seq, expected, got } => {
-                write!(f, "event {seq} kind mismatch: expected {expected}, got {got}")
+                write!(
+                    f,
+                    "event {seq} kind mismatch: expected {expected}, got {got}"
+                )
             }
             Self::InvalidPayload(msg) => write!(f, "invalid payload: {msg}"),
         }
@@ -112,10 +122,13 @@ pub fn validate_payload(payload: &EventPayload) -> Result<(), LogError> {
         }
         EventPayload::TextDelete { start, end } => {
             if start >= end {
-                return Err(LogError::InvalidPayload("text_delete has empty range".into()));
+                return Err(LogError::InvalidPayload(
+                    "text_delete has empty range".into(),
+                ));
             }
         }
-        EventPayload::TextReplace { start, end, text } | EventPayload::TextPaste { start, end, text } => {
+        EventPayload::TextReplace { start, end, text }
+        | EventPayload::TextPaste { start, end, text } => {
             if start > end {
                 return Err(LogError::InvalidPayload("text range is invalid".into()));
             }
@@ -154,7 +167,14 @@ mod tests {
     #[test]
     fn accepts_valid_log() {
         let log = EventLog::new(vec![
-            ev(0, 0, EventPayload::TextInsert { pos: 0, text: "A".into() }),
+            ev(
+                0,
+                0,
+                EventPayload::TextInsert {
+                    pos: 0,
+                    text: "A".into(),
+                },
+            ),
             ev(1, 10, EventPayload::CursorMove { pos: 1 }),
         ]);
         validate_log(&log).unwrap();
@@ -164,7 +184,13 @@ mod tests {
     fn rejects_sequence_gap() {
         let log = EventLog::new(vec![ev(1, 0, EventPayload::SelectionClear)]);
         let err = validate_log(&log).unwrap_err();
-        assert!(matches!(err, LogError::InvalidSequence { expected: 0, got: 1 }));
+        assert!(matches!(
+            err,
+            LogError::InvalidSequence {
+                expected: 0,
+                got: 1
+            }
+        ));
     }
 
     #[test]
@@ -176,7 +202,10 @@ mod tests {
             t_ms: 0,
             client_ts_ms: None,
             kind: EventKind::TextDelete,
-            payload: EventPayload::TextInsert { pos: 0, text: "A".into() },
+            payload: EventPayload::TextInsert {
+                pos: 0,
+                text: "A".into(),
+            },
         }]);
         let err = validate_log(&log).unwrap_err();
         assert!(matches!(err, LogError::InvalidKind { .. }));

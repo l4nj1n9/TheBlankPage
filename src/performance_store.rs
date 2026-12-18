@@ -20,16 +20,16 @@ fn parse_time(s: &str) -> Result<OffsetDateTime, PerformanceError> {
 fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, PerformanceError> {
     use sqlx::Row;
     let status_str: String = row.get("status");
-    let status = PerformanceStatus::parse(&status_str).ok_or_else(|| {
-        PerformanceError::InvalidInput(format!("unknown status: {status_str}"))
-    })?;
+    let status = PerformanceStatus::parse(&status_str)
+        .ok_or_else(|| PerformanceError::InvalidInput(format!("unknown status: {status_str}")))?;
     let target_kind_str: Option<String> = row.get("target_kind");
-    let target_kind = match target_kind_str {
-        Some(s) => Some(TargetKind::parse(&s).ok_or_else(|| {
-            PerformanceError::InvalidInput(format!("unknown target_kind: {s}"))
-        })?),
-        None => None,
-    };
+    let target_kind =
+        match target_kind_str {
+            Some(s) => Some(TargetKind::parse(&s).ok_or_else(|| {
+                PerformanceError::InvalidInput(format!("unknown target_kind: {s}"))
+            })?),
+            None => None,
+        };
     Ok(Performance {
         id: row.get("id"),
         title: row.get("title"),
@@ -78,7 +78,7 @@ pub async fn create_performance(
         Some(_) => {
             return Err(PerformanceError::InvalidInput(
                 "planned_duration_minutes must be positive".into(),
-            ))
+            ));
         }
         None => None,
     };
@@ -88,12 +88,12 @@ pub async fn create_performance(
         (Some(_), Some(_)) => {
             return Err(PerformanceError::InvalidInput(
                 "target_value must be positive".into(),
-            ))
+            ));
         }
         _ => {
             return Err(PerformanceError::InvalidInput(
                 "target_kind and target_value must be set together".into(),
-            ))
+            ));
         }
     };
     let end_at_scheduled_time = input.end_at_scheduled_time.unwrap_or(false);
@@ -189,15 +189,14 @@ async fn update_status(
         return Err(PerformanceError::InvalidTransition { from, to });
     }
     let now = now_rfc3339();
-    let res = sqlx::query(
-        "UPDATE performances SET status=?1, updated_at=?2 WHERE id=?3 AND status=?4",
-    )
-    .bind(to.as_str())
-    .bind(&now)
-    .bind(id)
-    .bind(from.as_str())
-    .execute(pool)
-    .await?;
+    let res =
+        sqlx::query("UPDATE performances SET status=?1, updated_at=?2 WHERE id=?3 AND status=?4")
+            .bind(to.as_str())
+            .bind(&now)
+            .bind(id)
+            .bind(from.as_str())
+            .execute(pool)
+            .await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(
             "performance state changed concurrently".into(),
@@ -221,7 +220,7 @@ pub async fn start_performance(
             return Err(PerformanceError::InvalidTransition {
                 from: s,
                 to: PerformanceStatus::Active,
-            })
+            });
         }
     }
     let active_count: (i64,) =
@@ -251,10 +250,7 @@ pub async fn start_performance(
         .ok_or(PerformanceError::NotFound)
 }
 
-pub async fn end_performance(
-    pool: &SqlitePool,
-    id: &str,
-) -> Result<Performance, PerformanceError> {
+pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance, PerformanceError> {
     let perf = get_performance(pool, id)
         .await?
         .ok_or(PerformanceError::NotFound)?;
@@ -364,9 +360,13 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
         let log_id: String = row.get("log_id");
         let start: String = row.get("planned_start_at");
         let dur: i64 = row.get("planned_duration_seconds");
-        let Ok(start_dt) = OffsetDateTime::parse(&start, &Rfc3339) else { continue; };
+        let Ok(start_dt) = OffsetDateTime::parse(&start, &Rfc3339) else {
+            continue;
+        };
         let end_dt = start_dt + Duration::seconds(dur);
-        if now_dt < end_dt { continue; }
+        if now_dt < end_dt {
+            continue;
+        }
         let final_text = compute_final_text(pool, &log_id).await.unwrap_or_default();
         let res = sqlx::query(
             "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'"
@@ -381,7 +381,9 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
     Ok(count)
 }
 
-pub async fn list_active_performances(pool: &SqlitePool) -> Result<Vec<Performance>, PerformanceError> {
+pub async fn list_active_performances(
+    pool: &SqlitePool,
+) -> Result<Vec<Performance>, PerformanceError> {
     let rows = sqlx::query("SELECT * FROM performances WHERE status='active'")
         .fetch_all(pool)
         .await?;

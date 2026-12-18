@@ -15,7 +15,7 @@ Implemented prototype pieces (to be aligned with `specification/`):
 - **Live distribution (prototype)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq`.
 - **Session/performance management (prototype)**: sessions table/model/state machine (`draft/scheduled/waiting/live/completed`), session creation + author session page, session-bound WS log, basic target/time/spectator indicators.
 
-Known gaps vs canonical spec: auth/author protection, performance lifecycle/status model, event envelope (`event_id`/schema version/idempotency/snapshots/undo/paste/start/end), waiting page/countdown, cancellation/trash, RSS/ICS, notifications, stats, accessibility/security hardening. See `specification/IMPLEMENTATION_PLAN.md`.
+Known gaps vs canonical spec: CSRF/rate-limit/password-reset hardening, full event capture (undo/redo text effects, editor.start/end emission), snapshots write/read, waiting page/countdown, cancellation/trash, RSS/ICS, notifications, stats, accessibility/security hardening. See `specification/IMPLEMENTATION_PLAN.md`.
 
 ## Development
 

@@ -74,8 +74,12 @@ async fn main() {
                             )
                             .await
                             {
-                                Ok(_) => tracing::info!(performance_id = %perf.id, "auto-completed unbounded performance after disconnect grace"),
-                                Err(err) => tracing::error!(%err, performance_id = %perf.id, "failed to auto-complete unbounded performance"),
+                                Ok(_) => {
+                                    tracing::info!(performance_id = %perf.id, "auto-completed unbounded performance after disconnect grace")
+                                }
+                                Err(err) => {
+                                    tracing::error!(%err, performance_id = %perf.id, "failed to auto-complete unbounded performance")
+                                }
                             }
                         }
                     }
@@ -86,7 +90,10 @@ async fn main() {
 
     let app = routes::router(&config, state).layer(TraceLayer::new_for_http());
 
-    let addr = SocketAddr::from((config.host.parse::<std::net::IpAddr>().unwrap(), config.port));
+    let addr = SocketAddr::from((
+        config.host.parse::<std::net::IpAddr>().unwrap(),
+        config.port,
+    ));
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => {

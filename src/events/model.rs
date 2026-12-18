@@ -68,7 +68,13 @@ impl EventPayload {
     }
 
     pub fn is_text_mutation(&self) -> bool {
-        matches!(self, Self::TextInsert { .. } | Self::TextDelete { .. } | Self::TextReplace { .. } | Self::TextPaste { .. })
+        matches!(
+            self,
+            Self::TextInsert { .. }
+                | Self::TextDelete { .. }
+                | Self::TextReplace { .. }
+                | Self::TextPaste { .. }
+        )
     }
 }
 

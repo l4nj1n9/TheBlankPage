@@ -1,0 +1,171 @@
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use sqlx::SqlitePool;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+
+const COOKIE_NAME: &str = "tbp_author";
+
+#[derive(Clone)]
+pub struct AuthUser {
+    pub author_id: String,
+    pub username: String,
+}
+
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes())
+        .map_err(|e| e.to_string())?
+        .to_string();
+    Ok(hash)
+}
+
+pub fn verify_password(password: &str, password_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(password_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+fn now() -> OffsetDateTime {
+    OffsetDateTime::now_utc()
+}
+fn now_str() -> String {
+    now()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into())
+}
+
+pub fn generate_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+pub async fn author_exists(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM author")
+        .fetch_one(pool)
+        .await?;
+    Ok(row.0 > 0)
+}
+
+pub async fn create_author(
+    pool: &SqlitePool,
+    username: &str,
+    password: &str,
+    email: &str,
+    public_name: &str,
+    site_name: &str,
+) -> Result<(), String> {
+    let password_hash = hash_password(password)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_str();
+    sqlx::query("INSERT INTO author (id,username,password_hash,email,public_name,site_name,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)")
+        .bind(id).bind(username).bind(password_hash).bind(email).bind(public_name).bind(site_name).bind(now)
+        .execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn verify_login(
+    pool: &SqlitePool,
+    username: &str,
+    password: &str,
+) -> Result<Option<AuthUser>, sqlx::Error> {
+    let row = sqlx::query("SELECT id, username, password_hash FROM author WHERE username = ?1")
+        .bind(username)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    use sqlx::Row;
+    let password_hash: String = row.get("password_hash");
+    if !verify_password(password, &password_hash) {
+        return Ok(None);
+    }
+    Ok(Some(AuthUser {
+        author_id: row.get("id"),
+        username: row.get("username"),
+    }))
+}
+
+pub async fn create_session(pool: &SqlitePool, author_id: &str) -> Result<String, sqlx::Error> {
+    let token = generate_token();
+    let expires = (now() + Duration::days(7)).format(&Rfc3339).unwrap();
+    let created = now_str();
+    sqlx::query("INSERT INTO author_sessions (token, author_id, created_at, expires_at) VALUES (?1,?2,?3,?4)")
+        .bind(&token).bind(author_id).bind(created).bind(expires)
+        .execute(pool).await?;
+    Ok(token)
+}
+
+pub async fn delete_session(pool: &SqlitePool, token: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM author_sessions WHERE token=?1")
+        .bind(token)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn user_from_token(
+    pool: &SqlitePool,
+    token: &str,
+) -> Result<Option<AuthUser>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT a.id, a.username, s.expires_at FROM author_sessions s JOIN author a ON a.id=s.author_id WHERE s.token=?1"
+    ).bind(token).fetch_optional(pool).await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    use sqlx::Row;
+    let expires_at: String = row.get("expires_at");
+    if let Ok(exp) = OffsetDateTime::parse(&expires_at, &Rfc3339) {
+        if exp < now() {
+            let _ = delete_session(pool, token).await;
+            return Ok(None);
+        }
+    }
+    Ok(Some(AuthUser {
+        author_id: row.get("id"),
+        username: row.get("username"),
+    }))
+}
+
+pub fn cookie_value(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let mut it = part.trim().splitn(2, '=');
+        let name = it.next()?.trim();
+        let val = it.next()?.trim();
+        if name == COOKIE_NAME {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+pub fn session_cookie(token: &str) -> String {
+    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+}
+
+pub fn clear_session_cookie() -> String {
+    format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+pub async fn check_auth(
+    state: &crate::live::AppState,
+    headers: &HeaderMap,
+) -> Result<AuthUser, Response> {
+    let Some(token) = cookie_value(headers) else {
+        return Err(Redirect::to("/login").into_response());
+    };
+    match user_from_token(&state.db, &token).await {
+        Ok(Some(user)) => Ok(user),
+        _ => Err(Redirect::to("/login").into_response()),
+    }
+}
