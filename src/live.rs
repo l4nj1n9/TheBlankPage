@@ -426,6 +426,15 @@ async fn append_and_broadcast(
     crate::events::store::append_event(&state.db, log_id, &event)
         .await
         .map_err(|e| e.to_string())?;
+
+    // Periodic snapshot (every 50 events) for replay/seek acceleration.
+    if seq % 50 == 0 {
+        if let Ok(events) = crate::events::store::read_events(&state.db, log_id).await {
+            if let Ok(doc) = crate::events::state::replay(&events) {
+                let _ = crate::events::store::save_snapshot(&state.db, log_id, seq, t_ms, &doc.text).await;
+            }
+        }
+    }
     Ok(event)
 }
 

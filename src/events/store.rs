@@ -128,3 +128,21 @@ fn parse_kind(s: &str) -> Option<EventKind> {
         _ => None,
     }
 }
+
+pub async fn save_snapshot(pool: &SqlitePool, log_id: &str, seq: u64, server_ts_ms: u64, document_text: &str) -> Result<(), StoreError> {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO performance_snapshots (id, log_id, seq, schema_version, server_ts_ms, document_text)
+         VALUES (?1, ?2, ?3, 2, ?4, ?5)
+         ON CONFLICT(log_id, seq) DO UPDATE SET document_text=excluded.document_text, server_ts_ms=excluded.server_ts_ms"
+    )
+    .bind(id).bind(log_id).bind(seq as i64).bind(server_ts_ms as i64).bind(document_text)
+    .execute(pool).await?;
+    Ok(())
+}
+
+pub async fn latest_snapshot(pool: &SqlitePool, log_id: &str) -> Result<Option<(u64, String)>, StoreError> {
+    let row = sqlx::query("SELECT seq, document_text FROM performance_snapshots WHERE log_id=?1 ORDER BY seq DESC LIMIT 1")
+        .bind(log_id).fetch_optional(pool).await?;
+    Ok(row.map(|r| (r.get::<i64,_>("seq") as u64, r.get::<String,_>("document_text"))))
+}
