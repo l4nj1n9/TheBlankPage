@@ -274,6 +274,19 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
             to: PerformanceStatus::Completed,
         });
     }
+    // Emit editor.end marker.
+    let seq = crate::events::store::next_seq(pool, &perf.log_id).await.map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    let end_event = crate::events::model::EventEnvelope {
+        event_id: uuid::Uuid::new_v4().to_string(),
+        schema_version: 2,
+        seq,
+        t_ms: 0,
+        client_ts_ms: None,
+        kind: crate::events::model::EventKind::EditorEnd,
+        payload: crate::events::model::EventPayload::EditorEnd,
+    };
+    let _ = crate::events::store::append_event(pool, &perf.log_id, &end_event).await;
+
     let final_text = compute_final_text(pool, &perf.log_id).await?;
     let now = now_rfc3339();
     let res = sqlx::query(
