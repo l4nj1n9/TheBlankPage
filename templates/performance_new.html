@@ -8,6 +8,7 @@
 
 <section class="form-card">
   <form method="post" action="/performances" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div class="field">
       <label for="title">Title <span class="req">*</span></label>
       <input id="title" type="text" name="title" required placeholder="Performance title" />

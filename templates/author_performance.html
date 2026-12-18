@@ -32,10 +32,10 @@
       <div class="editor-actions">
         <button type="button" id="export-log">Export event log (JSON)</button>
         <button type="button" id="clear-draft">Clear local draft</button>
-        <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline"><button type="submit">Start</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><button type="submit">End</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><button type="submit">Publish</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><button type="submit">Unpublish</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Start</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">End</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Publish</button></form>
+        <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish</button></form>
         <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         <span class="muted">Log: {{ log_id }}</span>
