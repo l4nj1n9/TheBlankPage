@@ -737,7 +737,7 @@ pub async fn performance_text_page(
         };
         match events::state::replay(&evs) {
             Ok(s) => s.text,
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            Err(_) => events::state::replay_best_effort(&evs).text,
         }
     };
     let tpl = PerformanceTextTemplate {

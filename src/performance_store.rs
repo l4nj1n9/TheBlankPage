@@ -481,9 +481,16 @@ async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, P
     let evs = crate::events::store::read_events(pool, log_id)
         .await
         .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
-    let state = crate::events::state::replay(&evs)
-        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
-    Ok(state.text)
+    match crate::events::state::replay(&evs) {
+        Ok(state) => Ok(state.text),
+        Err(_) => {
+            tracing::warn!(
+                log_id,
+                "strict replay failed; using best-effort replay for final text"
+            );
+            Ok(crate::events::state::replay_best_effort(&evs).text)
+        }
+    }
 }
 
 pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, PerformanceError> {

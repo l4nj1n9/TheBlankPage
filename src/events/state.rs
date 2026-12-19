@@ -140,6 +140,24 @@ pub fn replay(events: &[EventEnvelope]) -> Result<DocumentState, StateError> {
     replay_from(DocumentState::new(), events, None)
 }
 
+pub fn replay_best_effort(events: &[EventEnvelope]) -> DocumentState {
+    let mut state = DocumentState::new();
+    for event in events {
+        let _ = state.apply(event);
+    }
+    state
+}
+
+pub fn replay_from_best_effort(
+    mut state: DocumentState,
+    events: &[EventEnvelope],
+) -> DocumentState {
+    for event in events {
+        let _ = state.apply(event);
+    }
+    state
+}
+
 pub fn replay_from(
     mut state: DocumentState,
     events: &[EventEnvelope],
