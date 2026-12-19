@@ -59,6 +59,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/performances/{id}/cancel",
             post(performances::cancel_performance),
         )
+        .route(
+            "/author/performances/{id}/trash",
+            post(performances::trash_performance),
+        )
+        .route(
+            "/author/performances/{id}/restore",
+            post(performances::restore_performance),
+        )
         .route("/api/performances/{id}", get(performances::performance_api))
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)

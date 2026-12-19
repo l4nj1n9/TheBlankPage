@@ -342,6 +342,70 @@ pub async fn cancel_performance(
         .ok_or(PerformanceError::NotFound)
 }
 
+pub async fn trash_performance(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    let before = perf.status;
+    let to = PerformanceStatus::Trashed;
+    if !before.can_transition_to(to) {
+        return Err(PerformanceError::InvalidTransition { from: before, to });
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=?2, updated_at=?1 WHERE id=?3 AND status=?4"
+    ).bind(&now).bind(before.as_str()).bind(id).bind(before.as_str()).execute(pool).await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn restore_performance(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if perf.status != PerformanceStatus::Trashed {
+        return Err(PerformanceError::InvalidTransition {
+            from: perf.status,
+            to: PerformanceStatus::Draft,
+        });
+    }
+    let target = perf
+        .state_before_trash
+        .clone()
+        .and_then(|s| PerformanceStatus::parse(&s))
+        .unwrap_or(PerformanceStatus::Draft);
+    if !PerformanceStatus::Trashed.can_transition_to(target) {
+        return Err(PerformanceError::InvalidTransition {
+            from: PerformanceStatus::Trashed,
+            to: target,
+        });
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status=?1, trashed_at=NULL, state_before_trash=NULL, updated_at=?2 WHERE id=?3 AND status='trashed'"
+    ).bind(target.as_str()).bind(&now).bind(id).execute(pool).await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
 pub async fn set_published(
     pool: &SqlitePool,
     id: &str,
@@ -536,6 +600,34 @@ mod tests {
         assert_eq!(cancelled.cancel_message.as_deref(), Some("rain"));
         // cannot cancel completed/active-already-cancelled etc.
         assert!(cancel_performance(&pool, &p.id, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn trash_and_restore_performance() {
+        let pool = test_pool().await;
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "T".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        let trashed = trash_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(trashed.status, PerformanceStatus::Trashed);
+        assert_eq!(trashed.state_before_trash.as_deref(), Some("draft"));
+        let restored = restore_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(restored.status, PerformanceStatus::Draft);
     }
 
     #[tokio::test]

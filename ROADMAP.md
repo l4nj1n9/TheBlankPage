@@ -45,7 +45,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope). (partial: paste emits `text_paste`; undo/redo emit marker events via keydown heuristic; actual text effects still emitted as diffs)
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery).
 - M4: replay/final text/public pages. (public page has basic countdown for scheduled performances)
-- M5: scheduling/dashboard/cancel/trash/stats. (basic cancel action + cancel message added)
+- M5: scheduling/dashboard/cancel/trash/stats. (basic cancel + trash/restore actions added; stats/dashboard still minimal)
 - M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints added)
 - M7: hardening/release.
 
@@ -57,7 +57,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - `session` naming/routes permeate code and UI.
 - No public waiting page/countdown, no spectator position persistence.
 - RSS/ICS exist as basic endpoints; no notifications/mailing/subscriptions.
-- Cancel flow exists (basic); no trash/restore flow.
+- Cancel/trash/restore flows exist (basic).
 - Stats are minimal (words/chars/events/duration only).
 
 ## 6. How to build / run / verify

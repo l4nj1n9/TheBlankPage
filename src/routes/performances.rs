@@ -301,6 +301,42 @@ pub async fn cancel_performance(
     }
 }
 
+pub async fn trash_performance(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match performance_store::trash_performance(&state.db, &id).await {
+        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+pub async fn restore_performance(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match performance_store::restore_performance(&state.db, &id).await {
+        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
 pub async fn performance_api(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => axum::Json(p).into_response(),
