@@ -46,7 +46,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery). (partial: reconnect + pending-ack queue, offline/pending status text)
 - M4: replay/final text/public pages. (public page has basic countdown for scheduled performances)
 - M5: scheduling/dashboard/cancel/trash/stats. (basic cancel + trash/restore actions added; stats/dashboard still minimal)
-- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints added)
+- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints + email subscription capture endpoint/form; no mail delivery/push sender configured)
 - M7: hardening/release.
 
 ## 5. Known limitations / debt (current prototype)
@@ -56,7 +56,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - Event envelope lacks `event_id`/schema version/client timestamp/idempotency/snapshots/undo/redo/paste/start/end.
 - `session` naming/routes permeate code and UI.
 - No public waiting page/countdown, no spectator position persistence.
-- RSS/ICS exist as basic endpoints; no notifications/mailing/subscriptions.
+- RSS/ICS exist as basic endpoints; email subscription capture exists (stored in DB) but no mail delivery/push notifications.
 - Cancel/trash/restore flows exist (basic).
 - Stats are minimal (words/chars/events/duration only).
 

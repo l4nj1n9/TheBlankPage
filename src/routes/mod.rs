@@ -3,6 +3,7 @@ pub mod feeds;
 pub mod health;
 pub mod pages;
 pub mod performances;
+pub mod subscriptions;
 
 use crate::config::Config;
 use crate::live::{AppState, ws_handler};

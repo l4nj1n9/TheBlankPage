@@ -15,6 +15,7 @@ struct HomeTemplate {
     next_title: String,
     next_when: String,
     recent: Vec<RecentItem>,
+    csrf_token: String,
 }
 
 pub struct RecentItem {
@@ -23,7 +24,7 @@ pub struct RecentItem {
     pub when: String,
 }
 
-pub async fn home(State(state): State<AppState>) -> Response {
+pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     let live = performance_store::get_active_performance(&state.db)
         .await
         .ok()
@@ -40,6 +41,8 @@ pub async fn home(State(state): State<AppState>) -> Response {
         .filter(|p| p.published)
         .collect::<Vec<_>>();
 
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let template = HomeTemplate {
         title: "The Blank Page",
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
@@ -58,9 +61,17 @@ pub async fn home(State(state): State<AppState>) -> Response {
                 when: p.actual_ended_at.or(p.planned_start_at).unwrap_or_default(),
             })
             .collect(),
+        csrf_token: csrf.clone(),
     };
     match template.render() {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(
+                axum::http::header::SET_COOKIE,
+                crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+            );
+            (h, Html(html)).into_response()
+        }
         Err(err) => {
             tracing::error!(%err, "template render error");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

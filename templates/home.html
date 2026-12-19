@@ -40,7 +40,17 @@
       {% endfor %}
     </ul>
     {% endif %}
-    <p><a href="/performances">View all sessions</a></p>
+    <p><a href="/performances">View all performances</a> · <a href="/feed.xml">RSS</a> · <a href="/calendar.ics">Calendar (ICS)</a></p>
   </article>
+</section>
+
+<section class="status-card" aria-label="Subscribe">
+  <h2>Get notified</h2>
+  <p class="muted">Subscribe by email for updates (stored locally; delivery requires configured mailer).</p>
+  <form method="post" action="/subscribe">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <label>Email <input type="email" name="email" required /></label>
+    <button type="submit">Subscribe</button>
+  </form>
 </section>
 {% endblock %}
