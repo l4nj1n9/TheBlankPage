@@ -71,3 +71,100 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::live::{AppState, LiveHub};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use sqlx::SqlitePool;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    async fn test_state() -> AppState {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        AppState {
+            db: pool,
+            hub: Arc::new(LiveHub::new()),
+            config: Config {
+                host: "127.0.0.1".into(),
+                port: 3000,
+                database_url: "sqlite::memory:".into(),
+                static_dir: "static".into(),
+                unbounded_disconnect_grace_seconds: 120,
+            },
+        }
+    }
+
+    fn test_router(state: AppState) -> Router {
+        router(&state.config.clone(), state)
+    }
+
+    #[tokio::test]
+    async fn author_dashboard_redirects_when_unauthenticated() {
+        let app = test_router(test_state().await);
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let loc = res.headers().get("location").unwrap().to_str().unwrap();
+        assert_eq!(loc, "/login");
+    }
+
+    #[tokio::test]
+    async fn author_performance_action_requires_auth_and_csrf() {
+        let state = test_state().await;
+        let app = test_router(state.clone());
+
+        // No auth -> redirect
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/performances/x/start")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("csrf_token=bad"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        // Authenticated but missing CSRF -> 403
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(
+            &state.db,
+            &sqlx::query_scalar::<_, String>("SELECT id FROM author")
+                .fetch_one(&state.db)
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/performances/x/start")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::from("csrf_token=bad"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+}
