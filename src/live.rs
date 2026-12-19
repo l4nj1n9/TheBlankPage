@@ -431,7 +431,9 @@ async fn append_and_broadcast(
     if seq % 50 == 0 {
         if let Ok(events) = crate::events::store::read_events(&state.db, log_id).await {
             if let Ok(doc) = crate::events::state::replay(&events) {
-                let _ = crate::events::store::save_snapshot(&state.db, log_id, seq, t_ms, &doc.text).await;
+                let _ =
+                    crate::events::store::save_snapshot(&state.db, log_id, seq, t_ms, &doc.text)
+                        .await;
             }
         }
     }

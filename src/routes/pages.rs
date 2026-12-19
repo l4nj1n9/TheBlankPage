@@ -107,9 +107,13 @@ pub async fn author_dashboard(
         .await
         .ok()
         .flatten();
-    let csrf = crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let mut h = axum::http::HeaderMap::new();
-    h.insert(axum::http::header::SET_COOKIE, crate::auth::csrf_cookie(&csrf).parse().unwrap());
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
     let tpl = AuthorDashboardTemplate {
         title: "Author dashboard",
         live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),

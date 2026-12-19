@@ -159,7 +159,9 @@ pub fn clear_session_cookie() -> String {
 
 const CSRF_COOKIE: &str = "tbp_csrf";
 
-pub fn generate_csrf_token() -> String { generate_token() }
+pub fn generate_csrf_token() -> String {
+    generate_token()
+}
 
 pub fn csrf_cookie(token: &str) -> String {
     format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age=604800")
@@ -175,13 +177,17 @@ pub fn csrf_from_cookie(headers: &HeaderMap) -> Option<String> {
         let mut it = part.trim().splitn(2, '=');
         let name = it.next()?.trim();
         let val = it.next()?.trim();
-        if name == CSRF_COOKIE { return Some(val.to_string()); }
+        if name == CSRF_COOKIE {
+            return Some(val.to_string());
+        }
     }
     None
 }
 
 pub fn check_csrf(headers: &HeaderMap, form_token: &str) -> Result<(), Response> {
-    let Some(cookie) = csrf_from_cookie(headers) else { return Err((axum::http::StatusCode::FORBIDDEN, "missing csrf").into_response()); };
+    let Some(cookie) = csrf_from_cookie(headers) else {
+        return Err((axum::http::StatusCode::FORBIDDEN, "missing csrf").into_response());
+    };
     if cookie.is_empty() || cookie != form_token {
         return Err((axum::http::StatusCode::FORBIDDEN, "invalid csrf").into_response());
     }

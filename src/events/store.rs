@@ -129,7 +129,13 @@ fn parse_kind(s: &str) -> Option<EventKind> {
     }
 }
 
-pub async fn save_snapshot(pool: &SqlitePool, log_id: &str, seq: u64, server_ts_ms: u64, document_text: &str) -> Result<(), StoreError> {
+pub async fn save_snapshot(
+    pool: &SqlitePool,
+    log_id: &str,
+    seq: u64,
+    server_ts_ms: u64,
+    document_text: &str,
+) -> Result<(), StoreError> {
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO performance_snapshots (id, log_id, seq, schema_version, server_ts_ms, document_text)
@@ -141,10 +147,18 @@ pub async fn save_snapshot(pool: &SqlitePool, log_id: &str, seq: u64, server_ts_
     Ok(())
 }
 
-pub async fn latest_snapshot(pool: &SqlitePool, log_id: &str) -> Result<Option<(u64, String)>, StoreError> {
+pub async fn latest_snapshot(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<Option<(u64, String)>, StoreError> {
     let row = sqlx::query("SELECT seq, document_text FROM performance_snapshots WHERE log_id=?1 ORDER BY seq DESC LIMIT 1")
         .bind(log_id).fetch_optional(pool).await?;
-    Ok(row.map(|r| (r.get::<i64,_>("seq") as u64, r.get::<String,_>("document_text"))))
+    Ok(row.map(|r| {
+        (
+            r.get::<i64, _>("seq") as u64,
+            r.get::<String, _>("document_text"),
+        )
+    }))
 }
 
 #[cfg(test)]
@@ -162,7 +176,15 @@ mod tests {
     #[tokio::test]
     async fn append_is_idempotent_by_event_id() {
         let pool = test_pool().await;
-        let e = EventEnvelope { event_id: "e1".into(), schema_version: 2, seq: 0, t_ms: 0, client_ts_ms: None, kind: EventKind::EditorStart, payload: EventPayload::EditorStart };
+        let e = EventEnvelope {
+            event_id: "e1".into(),
+            schema_version: 2,
+            seq: 0,
+            t_ms: 0,
+            client_ts_ms: None,
+            kind: EventKind::EditorStart,
+            payload: EventPayload::EditorStart,
+        };
         append_event(&pool, "log1", &e).await.unwrap();
         append_event(&pool, "log1", &e).await.unwrap(); // duplicate
         let events = read_events(&pool, "log1").await.unwrap();
