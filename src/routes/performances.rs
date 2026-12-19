@@ -734,3 +734,106 @@ pub async fn performance_text_page(
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
+
+pub struct AuthorPerfListItem {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub time: String,
+    pub status: String,
+}
+
+#[derive(Template)]
+#[template(path = "author_performances_list.html")]
+struct AuthorPerfListTemplate {
+    title: &'static str,
+    page_title: &'static str,
+    performances: Vec<AuthorPerfListItem>,
+}
+
+fn split_dt(s: &Option<String>) -> (String, String) {
+    let Some(v) = s.clone() else {
+        return (String::new(), String::new());
+    };
+    if let Some((d, t)) = v.split_once('T') {
+        let t = t.trim_end_matches('Z').chars().take(5).collect::<String>();
+        return (d.to_string(), t);
+    }
+    (v, String::new())
+}
+
+pub async fn author_upcoming_performances_page(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let perfs = match performance_store::list_performances(&state.db).await {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let mut items: Vec<AuthorPerfListItem> = perfs
+        .into_iter()
+        .filter(|p| matches!(p.status.as_str(), "draft" | "scheduled" | "active"))
+        .map(|p| {
+            let (date, time) = split_dt(&p.planned_start_at);
+            AuthorPerfListItem {
+                id: p.id,
+                title: p.title,
+                date,
+                time,
+                status: p.status.as_str().to_string(),
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
+    Html(
+        AuthorPerfListTemplate {
+            title: "Upcoming performances",
+            page_title: "Upcoming performances",
+            performances: items,
+        }
+        .render()
+        .unwrap_or_else(|_| "template error".into()),
+    )
+    .into_response()
+}
+
+pub async fn author_past_performances_page(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let perfs = match performance_store::list_performances(&state.db).await {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let mut items: Vec<AuthorPerfListItem> = perfs
+        .into_iter()
+        .filter(|p| matches!(p.status.as_str(), "completed" | "cancelled" | "trashed"))
+        .map(|p| {
+            let (date, time) = split_dt(&p.actual_ended_at.clone().or(p.planned_start_at.clone()));
+            AuthorPerfListItem {
+                id: p.id,
+                title: p.title,
+                date,
+                time,
+                status: p.status.as_str().to_string(),
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| b.date.cmp(&a.date).then(b.time.cmp(&a.time)));
+    Html(
+        AuthorPerfListTemplate {
+            title: "Past performances",
+            page_title: "Past performances",
+            performances: items,
+        }
+        .render()
+        .unwrap_or_else(|_| "template error".into()),
+    )
+    .into_response()
+}

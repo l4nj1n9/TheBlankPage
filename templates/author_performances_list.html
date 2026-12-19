@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Author</p>
+  <h1>{{ page_title }}</h1>
+</section>
+<section class="form-card">
+  {% if performances.is_empty() %}
+  <p class="muted">No performances.</p>
+  {% else %}
+  <table style="width:100%; border-collapse:collapse;">
+    <thead>
+      <tr>
+        <th style="text-align:left; padding:.4rem;">Title</th>
+        <th style="text-align:left; padding:.4rem;">Date</th>
+        <th style="text-align:left; padding:.4rem;">Time</th>
+        <th style="text-align:left; padding:.4rem;">Status</th>
+        <th style="text-align:left; padding:.4rem;">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in performances %}
+      <tr>
+        <td style="padding:.4rem;">{{ p.title }}</td>
+        <td style="padding:.4rem;">{{ p.date }}</td>
+        <td style="padding:.4rem;">{{ p.time }}</td>
+        <td style="padding:.4rem;">{{ p.status }}</td>
+        <td style="padding:.4rem;">
+          <a class="btn-secondary" href="/performances/{{ p.id }}">View</a>
+          <a class="btn-primary" href="/author/performances/{{ p.id }}">Edit</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

@@ -59,6 +59,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(performances::author_performances_page),
         )
         .route(
+            "/author/performances/upcoming",
+            get(performances::author_upcoming_performances_page),
+        )
+        .route(
+            "/author/performances/past",
+            get(performances::author_past_performances_page),
+        )
+        .route(
             "/author/performances/{id}",
             get(performances::author_performance_page),
         )

@@ -161,3 +161,7 @@ h1 {
 @media (max-width: 899px) {
   .author-nav { flex-direction:row; flex-wrap:wrap; gap:.75rem; margin-bottom:1rem; }
 }
+.btn-secondary { display:inline-block; padding:.45rem .8rem; border:1px solid var(--line); background:#fffdf8; color:var(--ink); text-decoration:none; cursor:pointer; font:inherit; }
+.btn-secondary:hover { background:#f3eee6; }
+.btn-primary { display:inline-block; padding:.45rem .8rem; border:1px solid #1f4a3a; background:#1f4a3a; color:#fff; text-decoration:none; cursor:pointer; font:inherit; }
+.btn-primary:hover { opacity:.92; }
