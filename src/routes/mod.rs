@@ -55,6 +55,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/performances/{id}/unpublish",
             post(performances::unpublish_performance),
         )
+        .route(
+            "/author/performances/{id}/cancel",
+            post(performances::cancel_performance),
+        )
         .route("/api/performances/{id}", get(performances::performance_api))
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)

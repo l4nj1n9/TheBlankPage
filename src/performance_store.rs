@@ -508,6 +508,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_scheduled_performance() {
+        let pool = test_pool().await;
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Sched".into(),
+                description: None,
+                planned_start_at: Some("2099-01-01T10:00:00Z".into()),
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(p.status, PerformanceStatus::Scheduled);
+        let cancelled = cancel_performance(&pool, &p.id, Some("rain".into()))
+            .await
+            .unwrap();
+        assert_eq!(cancelled.status, PerformanceStatus::Cancelled);
+        assert_eq!(cancelled.cancel_message.as_deref(), Some("rain"));
+        // cannot cancel completed/active-already-cancelled etc.
+        assert!(cancel_performance(&pool, &p.id, None).await.is_err());
+    }
+
+    #[tokio::test]
     async fn cannot_start_two_active_performances() {
         let pool = test_pool().await;
         let a = create_performance(
