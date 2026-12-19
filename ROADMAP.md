@@ -39,7 +39,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] Step 2 (partial): event envelope v2 (`event_id`, `schema_version`, `seq`, `t_ms` server timestamp, optional `client_ts_ms`), idempotent insert by `(log_id,event_id)`, event types extended (`text_paste`, `history_undo/redo`, `editor_start/end`) in contract + state/replay handling, snapshots table + basic save/latest read added; periodic snapshot every 50 events. **DB reset required** again (0002 rewritten). TODO: snapshot-based seek/resume, full undo/redo text-effect capture, editor.start/end emission.
 - [x] Step 3 (partial): WS author role checks auth token; JS still needs cleanup for old naming.
 - [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and performance create/start/end/publish/unpublish/cancel actions. **Missing (spec):** rate limiting, password reset, secure cookie flags for HTTPS/prod config, first-run setup lock hardening, broader CSRF coverage audit.
-- [ ] Tests: transitions, idempotency, deterministic replay, full auth/CSRF guard coverage, WS author rejection.
+- [ ] Tests: transitions/idempotency exist; added focused auth/CSRF/token-validation tests (WS author gate relies on token validation). Still missing: route-level auth guard coverage, WS integration rejection test, deterministic replay harness.
 
 ### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
 - M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope).

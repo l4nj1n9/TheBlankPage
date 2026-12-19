@@ -206,3 +206,75 @@ pub async fn check_auth(
         _ => Err(Redirect::to("/login").into_response()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[test]
+    fn csrf_cookie_roundtrip() {
+        let token = generate_csrf_token();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("tbp_csrf={token}")).unwrap(),
+        );
+        assert_eq!(csrf_from_cookie(&headers).as_deref(), Some(token.as_str()));
+        assert!(check_csrf(&headers, &token).is_ok());
+    }
+
+    #[test]
+    fn csrf_rejects_missing_or_mismatch() {
+        let headers = HeaderMap::new();
+        assert!(check_csrf(&headers, "x").is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_static("tbp_csrf=a"));
+        assert!(check_csrf(&headers, "b").is_err());
+    }
+
+    #[test]
+    fn session_cookie_parsing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("foo=1; tbp_author=tok123; bar=2"),
+        );
+        assert_eq!(cookie_value(&headers).as_deref(), Some("tok123"));
+    }
+
+    #[tokio::test]
+    async fn login_session_and_token_validation() {
+        let pool = test_pool().await;
+        create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        assert!(author_exists(&pool).await.unwrap());
+
+        let bad = verify_login(&pool, "alice", "wrong").await.unwrap();
+        assert!(bad.is_none());
+
+        let ok = verify_login(&pool, "alice", "secret-pass")
+            .await
+            .unwrap()
+            .unwrap();
+        let token = create_session(&pool, &ok.author_id).await.unwrap();
+        let user = user_from_token(&pool, &token).await.unwrap().unwrap();
+        assert_eq!(user.username, "alice");
+
+        // invalid token rejected (WS author role relies on this)
+        let none = user_from_token(&pool, "bogus").await.unwrap();
+        assert!(none.is_none());
+
+        delete_session(&pool, &token).await.unwrap();
+        let gone = user_from_token(&pool, &token).await.unwrap();
+        assert!(gone.is_none());
+    }
+}
