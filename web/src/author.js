@@ -140,7 +140,7 @@ async function main() {
   if (!root) return;
 
   const logId = root.dataset.logId || 'live';
-  const sessionStatus = root.dataset.sessionStatus || '';
+  const performanceStatus = root.dataset.performanceStatus || '';
   const targetType = root.dataset.targetType || '';
   const targetValue = parseInt(root.dataset.targetValue || '0', 10) || 0;
   const endAt = root.dataset.endAt || '';
@@ -177,7 +177,7 @@ async function main() {
   }
   function updateTimer() {
     if (!timerEl) return;
-    if (!endAt) { timerEl.textContent = sessionStatus ? `Status: ${sessionStatus}` : ''; return; }
+    if (!endAt) { timerEl.textContent = performanceStatus ? `Status: ${performanceStatus}` : ''; return; }
     const end = Date.parse(endAt);
     if (Number.isNaN(end)) return;
     const rem = Math.max(0, Math.floor((end - Date.now()) / 1000));
@@ -271,7 +271,6 @@ async function main() {
   }
 
   if (state.events.length === 0) {
-    pushLocalEvent('session_start', { type: 'session_start' });
     if (state.markdown.length > 0) {
       pushLocalEvent('text_insert', { type: 'text_insert', pos: 0, text: state.markdown });
       pushLocalEvent('cursor_move', { type: 'cursor_move', pos: utf16Len(state.markdown) });
@@ -345,7 +344,6 @@ async function main() {
       localStorage.removeItem(storageKey);
       state.markdown = ''; state.events = []; state.seq = 0; state.startedAt = Date.now();
       state.lastCursorPos = null; state.lastSelection = null;
-      pushLocalEvent('session_start', { type: 'session_start' });
       persist('Draft cleared locally.');
       updateCounts();
       await editor.destroy();
