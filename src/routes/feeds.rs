@@ -1,7 +1,7 @@
 use crate::live::AppState;
 use crate::performance_store;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 
 fn escape_xml(s: &str) -> String {

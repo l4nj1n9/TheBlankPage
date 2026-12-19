@@ -461,6 +461,22 @@ pub async fn recent_completed_performances(
 }
 
 async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, PerformanceError> {
+    if let Some((snap_seq, snap_text)) =
+        crate::events::store::latest_snapshot(pool, log_id)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?
+    {
+        let evs = crate::events::store::read_events_from(pool, log_id, snap_seq as i64 + 1)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+        let mut state = crate::events::state::DocumentState::new();
+        state.text = snap_text;
+        // Cursor/selection not stored in snapshot; final text does not depend on them.
+        let state = crate::events::state::replay_from(state, &evs, Some(snap_seq + 1))
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+        return Ok(state.text);
+    }
+
     let evs = crate::events::store::read_events(pool, log_id)
         .await
         .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
@@ -628,6 +644,53 @@ mod tests {
         assert_eq!(trashed.state_before_trash.as_deref(), Some("draft"));
         let restored = restore_performance(&pool, &p.id).await.unwrap();
         assert_eq!(restored.status, PerformanceStatus::Draft);
+    }
+
+    #[tokio::test]
+    async fn final_text_uses_snapshot_when_present() {
+        let pool = test_pool().await;
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Snap".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        let started = start_performance(&pool, &p.id).await.unwrap();
+        // simulate prior snapshot at seq 0 (after editor_start) with text "Hello"
+        crate::events::store::save_snapshot(&pool, &started.log_id, 0, 0, "Hello")
+            .await
+            .unwrap();
+        // append an insert after snapshot
+        let ev = crate::events::model::EventEnvelope {
+            event_id: "e1".into(),
+            schema_version: 2,
+            seq: 1,
+            t_ms: 1,
+            client_ts_ms: None,
+            kind: crate::events::model::EventKind::TextInsert,
+            payload: crate::events::model::EventPayload::TextInsert {
+                pos: 5,
+                text: " world".into(),
+            },
+        };
+        crate::events::store::append_event(&pool, &started.log_id, &ev)
+            .await
+            .unwrap();
+        // update next seq tracking not needed for compute_final_text
+        let ended = end_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(ended.final_text.as_deref(), Some("Hello world"));
     }
 
     #[tokio::test]

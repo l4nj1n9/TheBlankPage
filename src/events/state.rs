@@ -137,11 +137,18 @@ impl DocumentState {
 }
 
 pub fn replay(events: &[EventEnvelope]) -> Result<DocumentState, StateError> {
-    let mut state = DocumentState::new();
+    replay_from(DocumentState::new(), events, None)
+}
+
+pub fn replay_from(
+    mut state: DocumentState,
+    events: &[EventEnvelope],
+    expected_first_seq: Option<u64>,
+) -> Result<DocumentState, StateError> {
     let mut expected_seq: u64 = 0;
     for (i, event) in events.iter().enumerate() {
         if i == 0 {
-            expected_seq = event.seq;
+            expected_seq = expected_first_seq.unwrap_or(event.seq);
         }
         if event.seq != expected_seq {
             return Err(StateError::InvalidSequence {

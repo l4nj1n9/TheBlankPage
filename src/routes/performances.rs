@@ -345,6 +345,81 @@ pub async fn performance_api(State(state): State<AppState>, Path(id): Path<Strin
     }
 }
 
+#[derive(Deserialize)]
+pub struct EventsQuery {
+    pub from_seq: Option<i64>,
+}
+
+pub async fn performance_events_api(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<EventsQuery>,
+) -> Response {
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let events = if let Some(from) = q.from_seq {
+        crate::events::store::read_events_from(&state.db, &perf.log_id, from).await
+    } else {
+        crate::events::store::read_events(&state.db, &perf.log_id).await
+    };
+    match events {
+        Ok(ev) => axum::Json(ev).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub async fn performance_snapshot_api(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    match crate::events::store::latest_snapshot(&state.db, &perf.log_id).await {
+        Ok(Some((seq, text))) => {
+            axum::Json(serde_json::json!({"log_id": perf.log_id, "seq": seq, "text": text}))
+                .into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, "no snapshot").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub async fn log_events_api(
+    State(state): State<AppState>,
+    Path(log_id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<EventsQuery>,
+) -> Response {
+    let events = if let Some(from) = q.from_seq {
+        crate::events::store::read_events_from(&state.db, &log_id, from).await
+    } else {
+        crate::events::store::read_events(&state.db, &log_id).await
+    };
+    match events {
+        Ok(ev) => axum::Json(ev).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub async fn log_snapshot_api(
+    State(state): State<AppState>,
+    Path(log_id): Path<String>,
+) -> Response {
+    match crate::events::store::latest_snapshot(&state.db, &log_id).await {
+        Ok(Some((seq, text))) => {
+            axum::Json(serde_json::json!({"log_id": log_id, "seq": seq, "text": text}))
+                .into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, "no snapshot").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 pub struct PerformanceListItem {
     pub id: String,
     pub title: String,

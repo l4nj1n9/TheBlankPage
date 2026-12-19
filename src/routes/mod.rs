@@ -68,6 +68,22 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(performances::restore_performance),
         )
         .route("/api/performances/{id}", get(performances::performance_api))
+        .route(
+            "/api/performances/{id}/events",
+            get(performances::performance_events_api),
+        )
+        .route(
+            "/api/performances/{id}/snapshot",
+            get(performances::performance_snapshot_api),
+        )
+        .route(
+            "/api/logs/{log_id}/events",
+            get(performances::log_events_api),
+        )
+        .route(
+            "/api/logs/{log_id}/snapshot",
+            get(performances::log_snapshot_api),
+        )
         .nest_service("/static", ServeDir::new(&config.static_dir))
         .with_state(state)
 }
