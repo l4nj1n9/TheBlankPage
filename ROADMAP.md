@@ -46,7 +46,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery).
 - M4: replay/final text/public pages.
 - M5: scheduling/dashboard/cancel/trash/stats.
-- M6: RSS/ICS/mailing/push/email.
+- M6: RSS/ICS/mailing/push/email. (RSS/ICS basic endpoints added)
 - M7: hardening/release.
 
 ## 5. Known limitations / debt (current prototype)
