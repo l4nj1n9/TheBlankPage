@@ -20,6 +20,7 @@ pub struct AppState {
 pub struct LiveHub {
     channels: Mutex<HashMap<String, Channel>>,
     author_disconnected_at: Mutex<HashMap<String, Instant>>,
+    login_attempts: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 struct Channel {
@@ -33,7 +34,27 @@ impl LiveHub {
         Self {
             channels: Mutex::new(HashMap::new()),
             author_disconnected_at: Mutex::new(HashMap::new()),
+            login_attempts: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub async fn check_login_rate(&self, key: &str) -> bool {
+        let mut m = self.login_attempts.lock().await;
+        let now = Instant::now();
+        let entry = m.entry(key.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) > std::time::Duration::from_secs(15 * 60) {
+            *entry = (0, now);
+        }
+        if entry.0 >= 10 {
+            return false;
+        }
+        entry.0 += 1;
+        true
+    }
+
+    pub async fn clear_login_rate(&self, key: &str) {
+        let mut m = self.login_attempts.lock().await;
+        m.remove(key);
     }
 
     async fn sender(&self, log_id: &str) -> broadcast::Sender<(u64, String)> {

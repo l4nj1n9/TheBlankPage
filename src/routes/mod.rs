@@ -17,6 +17,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/login", get(auth::login_page).post(auth::login_post))
         .route("/setup", get(auth::setup_page).post(auth::setup_post))
+        .route(
+            "/forgot-password",
+            get(auth::forgot_password_page).post(auth::forgot_password_post),
+        )
+        .route(
+            "/reset-password",
+            get(auth::reset_password_page).post(auth::reset_password_post),
+        )
         .route("/logout", post(auth::logout))
         .route("/author", get(pages::author_dashboard))
         .route("/author/editor", get(pages::author))
@@ -112,6 +120,7 @@ mod tests {
                 database_url: "sqlite::memory:".into(),
                 static_dir: "static".into(),
                 unbounded_disconnect_grace_seconds: 120,
+                cookie_secure: false,
             },
         }
     }

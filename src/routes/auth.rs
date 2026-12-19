@@ -65,6 +65,14 @@ pub async fn login_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
+    let rate_key = format!("login:{}", form.username.trim().to_lowercase());
+    if !state.hub.check_login_rate(&rate_key).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many login attempts. Try again later.",
+        )
+            .into_response();
+    }
     match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
@@ -250,5 +258,263 @@ pub async fn logout(
         header::SET_COOKIE,
         auth::clear_csrf_cookie().parse().unwrap(),
     );
+    (h, Redirect::to("/login")).into_response()
+}
+
+#[derive(Template)]
+#[template(path = "forgot_password.html")]
+struct ForgotTemplate {
+    title: &'static str,
+    error: String,
+    message: String,
+    csrf_token: String,
+}
+
+#[derive(Template)]
+#[template(path = "reset_password.html")]
+struct ResetTemplate {
+    title: &'static str,
+    error: String,
+    token: String,
+    csrf_token: String,
+}
+
+#[derive(Deserialize)]
+pub struct ForgotForm {
+    pub username: String,
+    pub csrf_token: String,
+}
+#[derive(Deserialize)]
+pub struct ResetForm {
+    pub token: String,
+    pub password: String,
+    pub csrf_token: String,
+}
+
+pub async fn forgot_password_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::SET_COOKIE,
+        auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        Html(
+            ForgotTemplate {
+                title: "Forgot password",
+                error: String::new(),
+                message: String::new(),
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_default(),
+        ),
+    )
+        .into_response()
+}
+
+pub async fn forgot_password_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ForgotForm>,
+) -> Response {
+    if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::SET_COOKIE,
+        auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    let msg = "If the account exists and SMTP is configured, a reset link was sent.".to_string();
+    // lookup author
+    let row = sqlx::query("SELECT id, email FROM author WHERE username=?1")
+        .bind(form.username.trim())
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten();
+    if let Some(row) = row {
+        use sqlx::Row;
+        let author_id: String = row.get("id");
+        let email: String = row.get("email");
+        let token = auth::generate_token();
+        let now = time::OffsetDateTime::now_utc();
+        let now_s = now
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        let exp_s = (now + time::Duration::minutes(30))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        let _ = sqlx::query("INSERT INTO password_reset_tokens (token, author_id, created_at, expires_at, used_at) VALUES (?1,?2,?3,?4,NULL)")
+            .bind(&token).bind(&author_id).bind(&now_s).bind(&exp_s).execute(&state.db).await;
+        let body = format!(
+            "A password reset was requested.\n\nReset link: /reset-password?token={token}\n\nThis link expires in 30 minutes."
+        );
+        let _ = crate::mail::send_mail(
+            &crate::mail::load_settings(&state.db)
+                .await
+                .unwrap_or(crate::mail::SmtpSettings {
+                    host: String::new(),
+                    port: 587,
+                    username: String::new(),
+                    password: String::new(),
+                    from: String::new(),
+                    tls: "starttls".into(),
+                }),
+            &email,
+            "Password reset",
+            &body,
+        )
+        .await;
+    }
+    (
+        h,
+        Html(
+            ForgotTemplate {
+                title: "Forgot password",
+                error: String::new(),
+                message: msg,
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_default(),
+        ),
+    )
+        .into_response()
+}
+
+pub async fn reset_password_page(
+    State(_state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let token = q.get("token").cloned().unwrap_or_default();
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::SET_COOKIE,
+        auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        Html(
+            ResetTemplate {
+                title: "Reset password",
+                error: String::new(),
+                token,
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_default(),
+        ),
+    )
+        .into_response()
+}
+
+pub async fn reset_password_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ResetForm>,
+) -> Response {
+    if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::SET_COOKIE,
+        auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    if form.password.len() < 8 {
+        return (
+            h,
+            Html(
+                ResetTemplate {
+                    title: "Reset password",
+                    error: "Password min 8 chars".into(),
+                    token: form.token,
+                    csrf_token: csrf,
+                }
+                .render()
+                .unwrap_or_default(),
+            ),
+        )
+            .into_response();
+    }
+    let row = sqlx::query(
+        "SELECT author_id, expires_at, used_at FROM password_reset_tokens WHERE token=?1",
+    )
+    .bind(&form.token)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    let Some(row) = row else {
+        return (
+            h,
+            Html(
+                ResetTemplate {
+                    title: "Reset password",
+                    error: "Invalid or expired token".into(),
+                    token: form.token,
+                    csrf_token: csrf,
+                }
+                .render()
+                .unwrap_or_default(),
+            ),
+        )
+            .into_response();
+    };
+    use sqlx::Row;
+    let used_at: Option<String> = row.get("used_at");
+    let expires_at: String = row.get("expires_at");
+    let author_id: String = row.get("author_id");
+    let now = time::OffsetDateTime::now_utc();
+    let now_s = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    let expired =
+        time::OffsetDateTime::parse(&expires_at, &time::format_description::well_known::Rfc3339)
+            .map(|e| e < now)
+            .unwrap_or(true);
+    if used_at.is_some() || expired {
+        return (
+            h,
+            Html(
+                ResetTemplate {
+                    title: "Reset password",
+                    error: "Invalid or expired token".into(),
+                    token: form.token,
+                    csrf_token: csrf,
+                }
+                .render()
+                .unwrap_or_default(),
+            ),
+        )
+            .into_response();
+    }
+    let hash = match auth::hash_password(&form.password) {
+        Ok(hp) => hp,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=?3")
+        .bind(hash)
+        .bind(&now_s)
+        .bind(&author_id)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query("UPDATE password_reset_tokens SET used_at=?1 WHERE token=?2")
+        .bind(&now_s)
+        .bind(&form.token)
+        .execute(&state.db)
+        .await;
+    // invalidate sessions
+    let _ = sqlx::query("DELETE FROM author_sessions WHERE author_id=?1")
+        .bind(&author_id)
+        .execute(&state.db)
+        .await;
     (h, Redirect::to("/login")).into_response()
 }

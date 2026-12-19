@@ -263,12 +263,31 @@ async function main() {
   let liveWs = null;
   let liveEvents = [];
   let liveLastSeq = -1;
+  let liveBaseState = null;
+  let liveBaseSeq = -1;
   let liveFollowing = true;
   const params = new URLSearchParams(location.search);
   const logId = params.get('log_id') || 'live';
   const initialTms = params.has('t_ms') ? Number(params.get('t_ms')) : null;
 
-  function connectLive() {
+  async function preloadSnapshot() {
+    if (liveLastSeq !== -1) return; // only on first load
+    try {
+      const res = await fetch(`/api/logs/${encodeURIComponent(logId)}/snapshot`);
+      if (!res.ok) return;
+      const snap = await res.json();
+      if (snap && typeof snap.seq === 'number' && typeof snap.text === 'string') {
+        liveBaseState = { text: snap.text, cursor: snap.text.length, selection: null };
+        liveBaseSeq = snap.seq;
+        liveLastSeq = snap.seq;
+        engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
+        renderAtTime(engine.durationMs);
+        setStatus(`Snapshot loaded (seq ${snap.seq}). Loading events…`);
+      }
+    } catch (_) { /* snapshot optional */ }
+  }
+
+  async function connectLive() {
     if (liveWs) { try { liveWs.close(); } catch {} }
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws/live?log_id=${encodeURIComponent(logId)}`);
@@ -286,7 +305,7 @@ async function main() {
         if (e.seq <= liveLastSeq) return;
         liveEvents.push(e);
         liveLastSeq = e.seq;
-        engine = new ReplayEngine(liveEvents, 200);
+        engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
         if (liveFollowing) {
           currentTimeMs = engine.durationMs;
           renderAtTime(currentTimeMs);
@@ -320,7 +339,7 @@ async function main() {
 
   if (params.get('log_id')) {
     liveFollowing = true;
-    connectLive();
+    preloadSnapshot().then(() => connectLive());
   }
 
   if (speedBtn) {

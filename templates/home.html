@@ -46,7 +46,7 @@
 
 <section class="status-card" aria-label="Subscribe">
   <h2>Get notified</h2>
-  <p class="muted">Subscribe by email for updates (stored locally; delivery requires configured mailer).</p>
+  <p class="muted">Subscribe by email for updates (confirmation email required; delivery requires configured SMTP).</p>
   <form method="post" action="/subscribe">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <label>Email <input type="email" name="email" required /></label>

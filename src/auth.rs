@@ -149,12 +149,25 @@ pub fn cookie_value(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+fn cookie_secure_flag() -> &'static str {
+    match std::env::var("COOKIE_SECURE") {
+        Ok(v) if matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on") => "; Secure",
+        _ => "",
+    }
+}
+
 pub fn session_cookie(token: &str) -> String {
-    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+    format!(
+        "{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}",
+        cookie_secure_flag()
+    )
 }
 
 pub fn clear_session_cookie() -> String {
-    format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+    format!(
+        "{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        cookie_secure_flag()
+    )
 }
 
 const CSRF_COOKIE: &str = "tbp_csrf";
@@ -164,11 +177,17 @@ pub fn generate_csrf_token() -> String {
 }
 
 pub fn csrf_cookie(token: &str) -> String {
-    format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age=604800")
+    format!(
+        "{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age=604800{}",
+        cookie_secure_flag()
+    )
 }
 
 pub fn clear_csrf_cookie() -> String {
-    format!("{CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0")
+    format!(
+        "{CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0{}",
+        cookie_secure_flag()
+    )
 }
 
 pub fn csrf_from_cookie(headers: &HeaderMap) -> Option<String> {

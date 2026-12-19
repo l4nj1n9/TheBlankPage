@@ -44,18 +44,33 @@ pub async fn subscribe(
     .bind(&id).bind(&email).bind(kind).bind(&perf_id).bind(&now).bind(&token)
     .execute(&state.db)
     .await;
-    match res {
-        Ok(_) => Redirect::to("/?subscribed=1").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    if let Err(e) = res {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
+    // Double opt-in: send confirmation email if SMTP configured.
+    let body = format!(
+        "Please confirm your subscription to The Blank Page.\n\nConfirm: /subscribe/confirm?token={token}\n\nIf you did not request this, ignore this email."
+    );
+    if let Ok(settings) = crate::mail::load_settings(&state.db).await {
+        let _ = crate::mail::send_mail(&settings, &email, "Confirm your subscription", &body).await;
+    }
+    Redirect::to("/?subscribed=1").into_response()
 }
 
 #[derive(Deserialize)]
-pub struct UnsubQuery {
+pub struct TokenQuery {
     pub token: String,
 }
 
-pub async fn unsubscribe(State(state): State<AppState>, Query(q): Query<UnsubQuery>) -> Response {
+pub async fn confirm(State(state): State<AppState>, Query(q): Query<TokenQuery>) -> Response {
+    let _ = sqlx::query("UPDATE subscriptions SET confirmed=1 WHERE unsubscribe_token=?1 AND unsubscribed_at IS NULL")
+        .bind(&q.token)
+        .execute(&state.db)
+        .await;
+    (StatusCode::OK, "Subscription confirmed.").into_response()
+}
+
+pub async fn unsubscribe(State(state): State<AppState>, Query(q): Query<TokenQuery>) -> Response {
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
@@ -65,4 +80,33 @@ pub async fn unsubscribe(State(state): State<AppState>, Query(q): Query<UnsubQue
         .execute(&state.db)
         .await;
     (StatusCode::OK, "Unsubscribed.").into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PushSubscribeForm {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
+
+pub async fn push_subscribe(
+    State(state): State<AppState>,
+    axum::Json(form): axum::Json<PushSubscribeForm>,
+) -> Response {
+    if form.endpoint.trim().is_empty()
+        || form.p256dh.trim().is_empty()
+        || form.auth.trim().is_empty()
+    {
+        return (StatusCode::BAD_REQUEST, "invalid subscription").into_response();
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    let _ = sqlx::query(
+        "INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, unsubscribed_at) VALUES (?1,?2,?3,?4,?5,NULL)
+         ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, unsubscribed_at=NULL"
+    ).bind(id).bind(form.endpoint.trim()).bind(form.p256dh.trim()).bind(form.auth.trim()).bind(now)
+    .execute(&state.db).await;
+    (StatusCode::OK, "ok").into_response()
 }
