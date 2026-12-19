@@ -15,7 +15,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/login", get(auth::login_page).post(auth::login_post))
         .route("/setup", get(auth::setup_page).post(auth::setup_post))
-        .route("/logout", get(auth::logout).post(auth::logout))
+        .route("/logout", post(auth::logout))
         .route("/author", get(pages::author_dashboard))
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))

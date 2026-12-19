@@ -106,7 +106,11 @@ pub async fn setup_post(State(state): State<AppState>, headers: HeaderMap, Form(
     }
 }
 
-pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+pub struct LogoutForm { pub csrf_token: String }
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<LogoutForm>) -> Response {
+    if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) { return r; }
     if let Some(token) = auth::cookie_value(&headers) {
         let _ = auth::delete_session(&state.db, &token).await;
     }

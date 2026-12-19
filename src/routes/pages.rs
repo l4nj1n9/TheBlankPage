@@ -93,6 +93,7 @@ struct AuthorDashboardTemplate {
     live_id: String,
     live_title: String,
     live_log_id: String,
+    csrf_token: String,
 }
 
 pub async fn author_dashboard(
@@ -106,14 +107,18 @@ pub async fn author_dashboard(
         .await
         .ok()
         .flatten();
+    let csrf = crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(axum::http::header::SET_COOKIE, crate::auth::csrf_cookie(&csrf).parse().unwrap());
     let tpl = AuthorDashboardTemplate {
         title: "Author dashboard",
         live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
         live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
+        csrf_token: csrf,
     };
     match tpl.render() {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => (h, Html(html)).into_response(),
         Err(err) => {
             tracing::error!(%err, "template render error");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
