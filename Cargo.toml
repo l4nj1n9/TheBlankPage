@@ -21,5 +21,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

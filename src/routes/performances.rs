@@ -119,7 +119,23 @@ pub async fn create_performance(
         scheduled: Some(form.scheduled.as_deref() == Some("true")),
     };
     match performance_store::create_performance(&state.db, input).await {
-        Ok(perf) => Redirect::to(&format!("/author/performances/{}", perf.id)).into_response(),
+        Ok(perf) => {
+            if perf.published
+                && (perf.status.as_str() == "scheduled" || perf.status.as_str() == "active")
+            {
+                let when = perf.planned_start_at.clone().unwrap_or_default();
+                let body = format!(
+                    "A performance is scheduled/published: {}\nWhen: {}\n\nView: /performances/{}",
+                    perf.title, when, perf.id
+                );
+                crate::mail::spawn_notify_subscribers(
+                    state.db.clone(),
+                    "New performance".into(),
+                    body,
+                );
+            }
+            Redirect::to(&format!("/author/performances/{}", perf.id)).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
@@ -295,8 +311,23 @@ pub async fn cancel_performance(
         let t = s.trim().to_string();
         if t.is_empty() { None } else { Some(t) }
     });
-    match performance_store::cancel_performance(&state.db, &id, msg).await {
-        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+    match performance_store::cancel_performance(&state.db, &id, msg.clone()).await {
+        Ok(perf) => {
+            if perf.published {
+                let body = format!(
+                    "Performance cancelled: {}\n{}\n\nView: /performances/{}",
+                    perf.title,
+                    msg.unwrap_or_default(),
+                    perf.id
+                );
+                crate::mail::spawn_notify_subscribers(
+                    state.db.clone(),
+                    "Performance cancelled".into(),
+                    body,
+                );
+            }
+            Redirect::to(&format!("/author/performances/{id}")).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

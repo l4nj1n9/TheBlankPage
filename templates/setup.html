@@ -14,6 +14,16 @@
     <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required /></div>
     <div class="field"><label for="public_name">Public author name *</label><input id="public_name" name="public_name" type="text" required /></div>
     <div class="field"><label for="site_name">Site name *</label><input id="site_name" name="site_name" type="text" value="The Blank Page" required /></div>
+    <hr />
+    <p class="muted">SMTP (for email notifications). Leave host empty to disable sending.</p>
+    <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" /></div>
+    <div class="field"><label for="smtp_port">SMTP port</label><input id="smtp_port" name="smtp_port" type="number" value="587" /></div>
+    <div class="field"><label for="smtp_username">SMTP username</label><input id="smtp_username" name="smtp_username" type="text" /></div>
+    <div class="field"><label for="smtp_password">SMTP password</label><input id="smtp_password" name="smtp_password" type="password" /></div>
+    <div class="field"><label for="smtp_from">From address</label><input id="smtp_from" name="smtp_from" type="email" placeholder="noreply@example.com" /></div>
+    <div class="field"><label for="smtp_tls">TLS mode</label>
+      <select id="smtp_tls" name="smtp_tls"><option value="starttls" selected>STARTTLS</option><option value="tls">TLS</option><option value="none">None</option></select>
+    </div>
     <div class="form-actions"><button type="submit" class="btn-primary">Create account</button></div>
   </form>
 </section>

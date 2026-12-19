@@ -137,6 +137,12 @@ pub struct SetupForm {
     pub public_name: String,
     pub site_name: String,
     pub csrf_token: String,
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<u16>,
+    pub smtp_username: Option<String>,
+    pub smtp_password: Option<String>,
+    pub smtp_from: Option<String>,
+    pub smtp_tls: Option<String>,
 }
 
 pub async fn setup_post(
@@ -194,6 +200,15 @@ pub async fn setup_post(
     {
         return (StatusCode::BAD_REQUEST, e).into_response();
     }
+    let smtp = crate::mail::SmtpSettings {
+        host: form.smtp_host.unwrap_or_default().trim().to_string(),
+        port: form.smtp_port.unwrap_or(587),
+        username: form.smtp_username.unwrap_or_default().trim().to_string(),
+        password: form.smtp_password.unwrap_or_default(),
+        from: form.smtp_from.unwrap_or_default().trim().to_string(),
+        tls: form.smtp_tls.unwrap_or_else(|| "starttls".into()),
+    };
+    let _ = crate::mail::save_settings(&state.db, &smtp).await;
     match auth::verify_login(&state.db, username, &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
