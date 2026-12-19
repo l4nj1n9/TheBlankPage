@@ -4,6 +4,7 @@
   <p class="eyebrow">Performance</p>
   <h1>{{ performance_title }}</h1>
   <p class="muted">Status: {{ status }}{% if start_at != "" %} · Start: {{ start_at }}{% endif %}{% if end_at != "" %} · End: {{ end_at }}{% endif %}</p>
+  {% if status == "scheduled" && start_at != "" %}<p class="notice" id="countdown" data-start-at="{{ start_at }}">Starts in: …</p>{% endif %}
   {% if description != "" %}<p class="lede">{{ description }}</p>{% endif %}
 {% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
 </section>
@@ -31,4 +32,29 @@
     <p class="muted">Spectators: {{ spectators }}</p>
   </article>
 </section>
+<script>
+(() => {
+  const el = document.getElementById('countdown');
+  if (!el) return;
+  const start = Date.parse(el.dataset.startAt || '');
+  if (Number.isNaN(start)) return;
+  function tick() {
+    const diff = start - Date.now();
+    if (diff <= 0) { el.textContent = 'Starting soon…'; return; }
+    const s = Math.floor(diff / 1000);
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const parts = [];
+    if (d) parts.push(d + 'd');
+    if (d || h) parts.push(h + 'h');
+    parts.push(m + 'm');
+    parts.push(String(sec).padStart(2,'0') + 's');
+    el.textContent = 'Starts in: ' + parts.join(' ');
+    setTimeout(tick, 1000);
+  }
+  tick();
+})();
+</script>
 {% endblock %}

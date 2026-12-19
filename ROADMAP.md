@@ -44,7 +44,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 ### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
 - M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope). (partial: paste emits `text_paste`; undo/redo emit marker events via keydown heuristic; actual text effects still emitted as diffs)
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery).
-- M4: replay/final text/public pages.
+- M4: replay/final text/public pages. (public page has basic countdown for scheduled performances)
 - M5: scheduling/dashboard/cancel/trash/stats. (basic cancel action + cancel message added)
 - M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints added)
 - M7: hardening/release.
