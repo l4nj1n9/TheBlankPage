@@ -110,20 +110,34 @@ export function cloneState(s) {
 }
 
 export class ReplayEngine {
-  constructor(events, snapshotInterval = 200, baseState = null, baseSeq = -1) {
+  constructor(events, snapshotInterval = 200, baseState = null, baseSeq = -1, options = {}) {
     this.events = events.slice().sort((a, b) => a.seq - b.seq);
     this.snapshotInterval = snapshotInterval;
     this.baseState = baseState ? cloneState(baseState) : emptyState();
     this.baseSeq = baseSeq;
+    this.skipBadEvents = !!options.skipBadEvents;
+    this.skippedEvents = [];
     this.snapshots = new Map();
     this.snapshots.set(-1, cloneState(this.baseState));
     this._buildSnapshots();
   }
 
+  _apply(state, event) {
+    try {
+      applyEvent(state, event);
+    } catch (err) {
+      if (this.skipBadEvents) {
+        this.skippedEvents.push({ seq: event?.seq, kind: event?.kind, message: err.message });
+        return;
+      }
+      throw err;
+    }
+  }
+
   _buildSnapshots() {
     let state = cloneState(this.baseState);
     for (let i = 0; i < this.events.length; i++) {
-      applyEvent(state, this.events[i]);
+      this._apply(state, this.events[i]);
       if ((i + 1) % this.snapshotInterval === 0) {
         this.snapshots.set(i, cloneState(state));
       }
@@ -141,7 +155,7 @@ export class ReplayEngine {
     }
     let state = cloneState(this.snapshots.get(start));
     for (let i = start + 1; i <= target; i++) {
-      applyEvent(state, this.events[i]);
+      this._apply(state, this.events[i]);
     }
     return state;
   }

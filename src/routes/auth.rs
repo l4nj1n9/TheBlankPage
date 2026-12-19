@@ -177,11 +177,21 @@ pub async fn setup_post(
     } else {
         form.site_name.trim()
     };
+    let timezone_raw = form.timezone.clone().unwrap_or_else(|| "UTC".into());
+    let tz = timezone_raw.trim().to_string();
+    let tz_ok = tz == "UTC"
+        || (tz.contains('/')
+            && tz.split('/').all(|p| {
+                !p.is_empty()
+                    && p.chars()
+                        .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-' || c == '+')
+            }));
     if username.is_empty()
         || form.password.len() < 8
         || form.password != form.password_confirm
         || email.is_empty()
         || public_name.is_empty()
+        || !tz_ok
     {
         let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
         let mut h = HeaderMap::new();
@@ -189,12 +199,17 @@ pub async fn setup_post(
             header::SET_COOKIE,
             auth::csrf_cookie(&csrf).parse().unwrap(),
         );
+        let error = if !tz_ok {
+            "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into()
+        } else {
+            "All fields required; password min 8 chars; passwords must match".into()
+        };
         return (
             h,
             Html(
                 SetupTemplate {
                     title: "Setup",
-                    error: "All fields required; password min 8 chars; passwords must match".into(),
+                    error,
                     csrf_token: csrf,
                 }
                 .render()
@@ -228,9 +243,10 @@ pub async fn setup_post(
         .time_format
         .unwrap_or_else(|| "YYYY-MM-DD HH:mm".into());
     let timezone = form.timezone.unwrap_or_else(|| "UTC".into());
+    let tz = timezone.trim().to_string();
     let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2 WHERE id=1")
         .bind(time_format.trim())
-        .bind(timezone.trim())
+        .bind(&tz)
         .execute(&state.db)
         .await;
     let _ = crate::push::ensure_vapid(&state.db).await;

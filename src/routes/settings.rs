@@ -144,6 +144,7 @@ pub async fn page(
     let error = match q.get("err").map(|s| s.as_str()) {
         Some("current") => "Current password is incorrect.".into(),
         Some("pw") => "New password invalid or confirmation mismatch (min 8 chars).".into(),
+        Some("tz") => "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into(),
         _ => String::new(),
     };
     render_page(h, s, a, csrf, error, message)
@@ -183,8 +184,18 @@ pub async fn save(
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    let tz = form.timezone.trim().to_string();
+    let tz_ok = tz == "UTC"
+        || tz.split('/').all(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-' || c == '+')
+        }) && tz.contains('/');
+    if !tz_ok {
+        return Redirect::to("/author/settings?err=tz").into_response();
+    }
     let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9 WHERE id=1")
-        .bind(form.time_format.trim()).bind(form.timezone.trim()).bind(form.smtp_host.trim()).bind(form.smtp_port)
+        .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
         .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now)
         .execute(&state.db).await;
     // update author

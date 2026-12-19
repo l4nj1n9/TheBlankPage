@@ -321,10 +321,16 @@ async function main() {
       liveLastSeq = liveEvents.length ? liveEvents[liveEvents.length - 1].seq : -1;
       liveBaseState = null;
       liveBaseSeq = -1;
-      engine = new ReplayEngine(liveEvents, 200, null, -1);
+      try {
+        engine = new ReplayEngine(liveEvents, 200, null, -1);
+      } catch (err) {
+        console.warn('Strict full replay failed, skipping bad events', err);
+        engine = new ReplayEngine(liveEvents, 200, null, -1, { skipBadEvents: true });
+      }
       renderAtTime(engine.durationMs);
       const cur = engine.stateAt(engine.indexAtTime(engine.durationMs));
-      setStatus(`Recovered full replay: ${liveEvents.length} events, ${cur.text.length} chars.`);
+      const skipped = engine.skippedEvents?.length ? ` (${engine.skippedEvents.length} skipped bad events)` : '';
+      setStatus(`Recovered full replay: ${liveEvents.length} events, ${cur.text.length} chars.${skipped}`);
     } catch (err) {
       console.error('Full replay recovery failed', err);
       setStatus(`Replay error: ${err.message}`);

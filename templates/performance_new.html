@@ -8,7 +8,7 @@
 </section>
 
 <section class="form-card">
-  <form method="post" action="/performances" class="form-stack">
+  <form method="post" action="/performances" class="form-stack" id="new-perf-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div class="field">
       <label for="title">Title <span class="req">*</span></label>
@@ -23,10 +23,8 @@
     <div class="field-row">
       <div class="field">
         <label for="planned_start_at">Planned start (optional)</label>
-        <div style="display:flex; gap:.5rem; align-items:center; flex-wrap:wrap;">
-          <input id="planned_start_at" type="datetime-local" name="planned_start_at" />
-          <button type="button" class="btn-secondary" id="planned-start-validate">Valider</button>
-        </div>
+        <input id="planned_start_at" type="datetime-local" />
+        <input type="hidden" id="planned_start_at_utc" name="planned_start_at" value="" />
         <p class="help">Local date/time. If set, the performance is created as upcoming/scheduled. If empty, it is created as a draft.</p>
       </div>
       <div class="field">
@@ -69,17 +67,15 @@
 </section>
 <script>
 (() => {
+  const form = document.getElementById('new-perf-form');
   const dt = document.getElementById('planned_start_at');
-  const btn = document.getElementById('planned-start-validate');
-  if (!dt || !btn) return;
-  btn.addEventListener('click', () => {
-    // Native datetime-local picker UI cannot be extended; this confirms the chosen value.
-    if (typeof dt.showPicker === 'function') {
-      // close-like behavior not available; just blur to confirm.
-    }
-    dt.blur();
-    btn.textContent = 'Validé';
-    setTimeout(() => { btn.textContent = 'Valider'; }, 1000);
+  const hidden = document.getElementById('planned_start_at_utc');
+  if (!form || !dt || !hidden) return;
+  form.addEventListener('submit', () => {
+    if (!dt.value) { hidden.value = ''; return; }
+    const d = new Date(dt.value); // interpreted as local time
+    if (!Number.isNaN(d.getTime())) hidden.value = d.toISOString();
+    else hidden.value = dt.value;
   });
 })();
 </script>

@@ -304,7 +304,17 @@ async function main() {
       ctx.set(defaultValueCtx, state.markdown);
       ctx.get(listenerCtx)
         .markdownUpdated((_, markdown, prevMarkdown) => {
-          if (!state.ready) { state.markdown = markdown; updateCounts(); return; }
+          if (!state.ready) {
+            const prev = state.markdown;
+            state.markdown = markdown;
+            // Keep server/log baseline aligned with editor's initial serialization.
+            if (!restored && state.events.length === 0 && prev !== markdown && markdown.length > 0) {
+              pushLocalEvent('text_insert', { type: 'text_insert', pos: 0, text: markdown });
+              saveDraft(storageKey, state);
+            }
+            updateCounts();
+            return;
+          }
           if (markdown === prevMarkdown) return;
           const diff = diffText(prevMarkdown, markdown);
           if (!diff) return;
