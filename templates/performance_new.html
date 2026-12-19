@@ -22,13 +22,12 @@
 
     <div class="field-row">
       <div class="field">
-        <label for="planned_start_date">Planned start (optional)</label>
+        <label for="planned_start_at">Planned start (optional)</label>
         <div style="display:flex; gap:.5rem; align-items:center; flex-wrap:wrap;">
-          <input id="planned_start_date" type="date" name="planned_start_date" />
-          <input id="planned_start_time" type="time" name="planned_start_time" />
+          <input id="planned_start_at" type="datetime-local" name="planned_start_at" />
           <button type="button" class="btn-secondary" id="planned-start-ok">OK</button>
         </div>
-        <p class="help">If time is set without a date, today's date is used. If set, the performance is created as upcoming/scheduled. If empty, it is created as a draft.</p>
+        <p class="help">Local date/time. If set, the performance is created as upcoming/scheduled. If empty, it is created as a draft.</p>
       </div>
       <div class="field">
         <label for="planned_duration_minutes">Duration (minutes, optional)</label>
@@ -70,18 +69,11 @@
 </section>
 <script>
 (() => {
-  const dateEl = document.getElementById('planned_start_date');
-  const timeEl = document.getElementById('planned_start_time');
+  const dt = document.getElementById('planned_start_at');
   const ok = document.getElementById('planned-start-ok');
-  if (!ok || !dateEl || !timeEl) return;
+  if (!ok || !dt) return;
   ok.addEventListener('click', () => {
-    if (timeEl.value && !dateEl.value) {
-      const now = new Date();
-      const yyyy = now.getFullYear();
-      const mm = String(now.getMonth() + 1).padStart(2, '0');
-      const dd = String(now.getDate()).padStart(2, '0');
-      dateEl.value = `${yyyy}-${mm}-${dd}`;
-    }
+    // If user typed only time is not possible in datetime-local; OK just confirms selection.
     ok.textContent = 'OK ✓';
     setTimeout(() => { ok.textContent = 'OK'; }, 1200);
   });
