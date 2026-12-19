@@ -309,10 +309,10 @@ async function main() {
         if (liveFollowing) {
           currentTimeMs = engine.durationMs;
           renderAtTime(currentTimeMs);
-          setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}).`);
+          const cur = engine ? engine.stateAt(engine.indexAtTime(engine.durationMs)) : {text:''}; setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
         } else {
           syncControls();
-          setStatus(`Live updating: ${liveEvents.length} events.`);
+          const cur2 = engine ? engine.stateAt(engine.indexAtTime(engine.durationMs)) : {text:''}; setStatus(`Live updating: ${liveEvents.length} events, ${cur2.text.length} chars.`);
         }
       } else if (msg.type === 'error') {
         setStatus(`Live error: ${msg.message}`);

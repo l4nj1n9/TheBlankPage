@@ -165,3 +165,11 @@ h1 {
 .btn-secondary:hover { background:#f3eee6; }
 .btn-primary { display:inline-block; padding:.45rem .8rem; border:1px solid #1f4a3a; background:#1f4a3a; color:#fff; text-decoration:none; cursor:pointer; font:inherit; }
 .btn-primary:hover { opacity:.92; }
+.field input[type="email"],
+.field input[type="password"],
+.field input[type="text"],
+.field input[type="number"],
+.field input[type="datetime-local"],
+.field select,
+.field textarea { width:100%; box-sizing:border-box; padding:.6rem .7rem; border:1px solid var(--line); background:#fff; font:inherit; color:var(--ink); }
+.form-actions { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; margin-top:1rem; }

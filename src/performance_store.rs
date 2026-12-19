@@ -472,9 +472,10 @@ async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, P
         let mut state = crate::events::state::DocumentState::new();
         state.text = snap_text;
         // Cursor/selection not stored in snapshot; final text does not depend on them.
-        let state = crate::events::state::replay_from(state, &evs, Some(snap_seq + 1))
-            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
-        return Ok(state.text);
+        if let Ok(state) = crate::events::state::replay_from(state, &evs, Some(snap_seq + 1)) {
+            return Ok(state.text);
+        }
+        // fall through to full replay
     }
 
     let evs = crate::events::store::read_events(pool, log_id)
