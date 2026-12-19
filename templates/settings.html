@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero"><p class="eyebrow">Author</p><h1>Settings</h1></section>
+<section class="form-card">
+  {% if message != "" %}<p class="muted" style="color:#1f6a3a;">{{ message }}</p>{% endif %}
+  {% if error != "" %}<p class="muted" style="color:#8a2d2d;">{{ error }}</p>{% endif %}
+  <form method="post" action="/author/settings" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <h2>Display</h2>
+    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" /></div>
+    <div class="field"><label for="timezone">Timezone (IANA, e.g. Europe/Paris)</label><input id="timezone" name="timezone" type="text" value="{{ timezone }}" /></div>
+    <h2>SMTP</h2>
+    <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" value="{{ smtp_host }}" /></div>
+    <div class="field"><label for="smtp_port">SMTP port</label><input id="smtp_port" name="smtp_port" type="number" value="{{ smtp_port }}" /></div>
+    <div class="field"><label for="smtp_username">SMTP username</label><input id="smtp_username" name="smtp_username" type="text" value="{{ smtp_username }}" /></div>
+    <div class="field"><label for="smtp_password">SMTP password</label><input id="smtp_password" name="smtp_password" type="password" value="{{ smtp_password }}" /></div>
+    <div class="field"><label for="smtp_from">From address</label><input id="smtp_from" name="smtp_from" type="email" value="{{ smtp_from }}" /></div>
+    <div class="field"><label for="smtp_tls">TLS mode</label>
+      <select id="smtp_tls" name="smtp_tls">
+        <option value="starttls" {% if smtp_tls == "starttls" %}selected{% endif %}>STARTTLS</option>
+        <option value="tls" {% if smtp_tls == "tls" %}selected{% endif %}>TLS</option>
+        <option value="none" {% if smtp_tls == "none" %}selected{% endif %}>None</option>
+      </select>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn-primary">Save settings</button>
+      <button type="submit" class="btn-secondary" formaction="/author/settings/test-smtp" formmethod="post">Test SMTP</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

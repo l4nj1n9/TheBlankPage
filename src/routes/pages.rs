@@ -13,6 +13,7 @@ struct HomeTemplate {
     live_id: String,
     live_log_id: String,
     next_title: String,
+    next_id: String,
     next_when: String,
     recent: Vec<RecentItem>,
     csrf_token: String,
@@ -25,6 +26,11 @@ pub struct RecentItem {
 }
 
 pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    match crate::auth::author_exists(&state.db).await {
+        Ok(false) => return axum::response::Redirect::to("/setup").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(true) => {}
+    }
     let live = performance_store::get_active_performance(&state.db)
         .await
         .ok()
@@ -49,6 +55,7 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
         live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
         live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
         next_title: next.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
+        next_id: next.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
         next_when: next
             .as_ref()
             .and_then(|p| p.planned_start_at.clone())

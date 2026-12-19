@@ -1,0 +1,2 @@
+ALTER TABLE site_settings ADD COLUMN time_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD HH:mm';
+ALTER TABLE site_settings ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';

@@ -1,6 +1,14 @@
 {% extends "base.html" %}
 
 {% block content %}
+{% if next_title != "" %}
+<section class="hero">
+  <p class="eyebrow">Next performance</p>
+  <h1>{{ next_title }}</h1>
+  <p class="lede">{% if next_when != "" %}Starts: {{ next_when }}{% else %}Scheduled{% endif %}</p>
+  <p><a class="btn-primary" href="/performances/{{ next_id }}">View performance</a></p>
+</section>
+{% endif %}
 <section class="hero">
   <p class="eyebrow">Literary writing as a live performance</p>
   <h1>The Blank Page</h1>

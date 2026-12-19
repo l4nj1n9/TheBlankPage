@@ -74,6 +74,7 @@ pub struct NewPerformanceForm {
     pub show_spectator_count: Option<String>,
     pub published: Option<String>,
     pub scheduled: Option<String>,
+    pub start_now: Option<String>,
     pub csrf_token: String,
 }
 
@@ -105,10 +106,25 @@ pub async fn create_performance(
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    let start_now = form.start_now.as_deref() == Some("1");
+    let mut planned_start_at = empty_to_none(form.planned_start_at);
+    // datetime-local comes as YYYY-MM-DDTHH:MM; normalize to RFC3339 (UTC assumed for now).
+    if let Some(ref v) = planned_start_at {
+        if v.len() == 16 && v.chars().nth(10) == Some('T') {
+            planned_start_at = Some(format!("{v}:00Z"));
+        } else if v.len() == 19 && v.chars().nth(10) == Some('T') {
+            planned_start_at = Some(format!("{v}Z"));
+        }
+    }
+    let scheduled = if start_now {
+        false
+    } else {
+        form.scheduled.as_deref() == Some("true")
+    };
     let input = CreatePerformanceInput {
         title: form.title,
         description: empty_to_none(form.description),
-        planned_start_at: empty_to_none(form.planned_start_at),
+        planned_start_at,
         planned_duration_minutes,
         target_kind,
         target_value,
@@ -116,13 +132,20 @@ pub async fn create_performance(
         start_at_time: Some(form.start_at_time.as_deref() == Some("true")),
         show_spectator_count: Some(form.show_spectator_count.as_deref() == Some("true")),
         published: Some(form.published.as_deref() == Some("true")),
-        scheduled: Some(form.scheduled.as_deref() == Some("true")),
+        scheduled: Some(scheduled),
     };
     match performance_store::create_performance(&state.db, input).await {
         Ok(perf) => {
-            if perf.published
-                && (perf.status.as_str() == "scheduled" || perf.status.as_str() == "active")
-            {
+            if start_now {
+                match performance_store::start_performance(&state.db, &perf.id).await {
+                    Ok(started) => {
+                        return Redirect::to(&format!("/author/performances/{}", started.id))
+                            .into_response();
+                    }
+                    Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+                }
+            }
+            if perf.published && perf.status.as_str() == "scheduled" {
                 let when = perf.planned_start_at.clone().unwrap_or_default();
                 let body = format!(
                     "A performance is scheduled/published: {}\nWhen: {}\n\nView: /performances/{}",
@@ -134,6 +157,9 @@ pub async fn create_performance(
                     body.clone(),
                 );
                 crate::push::spawn_notify_push(state.db.clone(), "New performance".into(), body);
+            }
+            if perf.status.as_str() == "scheduled" {
+                return Redirect::to("/author/performances").into_response();
             }
             Redirect::to(&format!("/author/performances/{}", perf.id)).into_response()
         }

@@ -172,7 +172,7 @@ async function main() {
     if (!engine) return;
     currentTimeMs = clamp(ms, 0, engine.durationMs);
     const idx = engine.indexAtTime(currentTimeMs);
-    const state = idx >= 0 ? engine.stateAt(idx) : emptyState();
+    const state = idx >= 0 ? engine.stateAt(idx) : engine.stateAt(-1);
     renderState(state);
     syncControls();
   }

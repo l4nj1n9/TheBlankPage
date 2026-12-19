@@ -112,7 +112,7 @@ pub async fn login_post(
 
 pub async fn setup_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match auth::author_exists(&state.db).await {
-        Ok(true) => return Redirect::to("/login").into_response(),
+        Ok(true) => return Redirect::to("/author/settings").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Ok(false) => {}
     }

@@ -3,6 +3,7 @@ pub mod feeds;
 pub mod health;
 pub mod pages;
 pub mod performances;
+pub mod settings;
 pub mod subscriptions;
 
 use crate::config::Config;
@@ -37,6 +38,8 @@ pub fn router(config: &Config, state: AppState) -> Router {
         )
         .route("/logout", post(auth::logout))
         .route("/author", get(pages::author_dashboard))
+        .route("/author/settings", get(settings::page).post(settings::save))
+        .route("/author/settings/test-smtp", post(settings::test_smtp))
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))

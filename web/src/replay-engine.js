@@ -133,7 +133,7 @@ export class ReplayEngine {
   }
 
   stateAt(index) {
-    if (index < 0) return emptyState();
+    if (index < 0) return cloneState(this.baseState || emptyState());
     const target = Math.min(index, this.events.length - 1);
     let start = -1;
     for (const key of this.snapshots.keys()) {

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% include "author_nav.html" %}
 <section class="hero">
   <p class="eyebrow">Author</p>
   <h1>New performance</h1>
@@ -22,8 +23,8 @@
     <div class="field-row">
       <div class="field">
         <label for="planned_start_at">Planned start (optional)</label>
-        <input id="planned_start_at" type="text" name="planned_start_at" placeholder="2026-12-20T18:00:00Z" />
-        <p class="help">UTC, RFC3339 format.</p>
+        <input id="planned_start_at" type="datetime-local" name="planned_start_at" />
+        <p class="help">Local date/time (YYYY-MM-DD HH:mm). Interpreted using configured timezone.</p>
       </div>
       <div class="field">
         <label for="planned_duration_minutes">Duration (minutes, optional)</label>
@@ -55,11 +56,12 @@
       <label class="check"><input type="checkbox" name="start_at_time" value="true" /> <span>Start at planned time (best effort)</span></label>
       <label class="check"><input type="checkbox" name="show_spectator_count" value="true" checked /> <span>Show spectator count to viewers</span></label>
       <label class="check"><input type="checkbox" name="published" value="true" checked /> <span>Public (visible on homepage/list)</span></label>
-      <label class="check"><input type="checkbox" name="scheduled" value="true" /> <span>Mark as scheduled</span></label>
+      <label class="check"><input type="checkbox" name="scheduled" value="true" /> <span>Schedule as upcoming (requires planned start)</span></label>
     </fieldset>
 
     <div class="form-actions">
       <button type="submit" class="btn-primary">Create performance</button>
+      <button type="submit" name="start_now" value="1" class="btn-secondary">Start now</button>
       <a class="muted" href="/author">Cancel</a>
     </div>
   </form>
