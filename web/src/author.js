@@ -264,9 +264,9 @@ async function main() {
     });
     socket.addEventListener('close', () => {
       if (ws === socket) { ws = null; wsReady = false; }
-      // Keep pending payloads? For MVP, fall back by marking them local would be complex;
-      // leave queue (they were not acked) and reconnect.
-      setStatus('Live disconnected. Reconnecting…');
+      // Keep pending payloads (not acked) and reconnect.
+      const pending = pendingAcks.length;
+      setStatus(pending > 0 ? `Live disconnected. Reconnecting… (${pending} pending)` : 'Live disconnected. Reconnecting…');
       setTimeout(connectWs, 2000);
     });
   }
