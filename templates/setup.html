@@ -7,15 +7,22 @@
 </section>
 <section class="form-card">
   {% if error != "" %}<p class="muted" style="color:#8a2d2d;">{{ error }}</p>{% endif %}
-  <form method="post" action="/setup" class="form-stack">
+  <form method="post" action="/setup" class="form-stack" id="setup-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+    <h2>Author account</h2>
     <div class="field"><label for="username">Username *</label><input id="username" name="username" type="text" autocomplete="username" required /></div>
-    <div class="field"><label for="password">Password * (min 8 chars)</label><input id="password" name="password" type="password" required minlength="8" /></div>
-    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required /></div>
+    <div class="field"><label for="password">Password * (min 8 chars)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="8" /></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" autocomplete="email" required /></div>
     <div class="field"><label for="public_name">Public author name *</label><input id="public_name" name="public_name" type="text" required /></div>
     <div class="field"><label for="site_name">Site name *</label><input id="site_name" name="site_name" type="text" value="The Blank Page" required /></div>
-    <hr />
-    <p class="muted">SMTP (for email notifications). Leave host empty to disable sending.</p>
+
+    <h2>Display</h2>
+    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="YYYY-MM-DD HH:mm" /></div>
+    <div class="field"><label for="timezone">Timezone (IANA)</label><input id="timezone" name="timezone" type="text" value="" /></div>
+
+    <h2>SMTP</h2>
+    <p class="muted">Leave host empty to disable sending.</p>
     <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" /></div>
     <div class="field"><label for="smtp_port">SMTP port</label><input id="smtp_port" name="smtp_port" type="number" value="587" /></div>
     <div class="field"><label for="smtp_username">SMTP username</label><input id="smtp_username" name="smtp_username" type="text" /></div>
@@ -24,7 +31,44 @@
     <div class="field"><label for="smtp_tls">TLS mode</label>
       <select id="smtp_tls" name="smtp_tls"><option value="starttls" selected>STARTTLS</option><option value="tls">TLS</option><option value="none">None</option></select>
     </div>
-    <div class="form-actions"><button type="submit" class="btn-primary">Create account</button></div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn-primary">Create account</button>
+      <button type="button" class="btn-secondary" id="test-smtp-btn">Test SMTP</button>
+      <span id="smtp-test-status" class="muted"></span>
+    </div>
   </form>
 </section>
+<script>
+(() => {
+  const tz = document.getElementById('timezone');
+  if (tz && !tz.value) {
+    try { tz.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { tz.value = 'UTC'; }
+  }
+  const btn = document.getElementById('test-smtp-btn');
+  const status = document.getElementById('smtp-test-status');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    status.textContent = 'Testing SMTP…';
+    status.style.color = '';
+    try {
+      const body = {
+        smtp_host: document.getElementById('smtp_host').value,
+        smtp_port: parseInt(document.getElementById('smtp_port').value || '587', 10),
+        smtp_username: document.getElementById('smtp_username').value,
+        smtp_password: document.getElementById('smtp_password').value,
+        smtp_from: document.getElementById('smtp_from').value,
+        smtp_tls: document.getElementById('smtp_tls').value,
+      };
+      const res = await fetch('/api/smtp/test', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      status.textContent = data.message || (res.ok ? 'OK' : 'Failed');
+      status.style.color = res.ok ? '#1f6a3a' : '#8a2d2d';
+    } catch (e) {
+      status.textContent = 'SMTP test failed.';
+      status.style.color = '#8a2d2d';
+    }
+  });
+})();
+</script>
 {% endblock %}

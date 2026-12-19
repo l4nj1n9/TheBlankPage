@@ -40,6 +40,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author", get(pages::author_dashboard))
         .route("/author/settings", get(settings::page).post(settings::save))
         .route("/author/settings/test-smtp", post(settings::test_smtp))
+        .route("/api/smtp/test", post(settings::test_smtp_api))
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))

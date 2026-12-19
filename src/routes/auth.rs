@@ -151,6 +151,8 @@ pub struct SetupForm {
     pub smtp_password: Option<String>,
     pub smtp_from: Option<String>,
     pub smtp_tls: Option<String>,
+    pub time_format: Option<String>,
+    pub timezone: Option<String>,
 }
 
 pub async fn setup_post(
@@ -217,6 +219,15 @@ pub async fn setup_post(
         tls: form.smtp_tls.unwrap_or_else(|| "starttls".into()),
     };
     let _ = crate::mail::save_settings(&state.db, &smtp).await;
+    let time_format = form
+        .time_format
+        .unwrap_or_else(|| "YYYY-MM-DD HH:mm".into());
+    let timezone = form.timezone.unwrap_or_else(|| "UTC".into());
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2 WHERE id=1")
+        .bind(time_format.trim())
+        .bind(timezone.trim())
+        .execute(&state.db)
+        .await;
     let _ = crate::push::ensure_vapid(&state.db).await;
     match auth::verify_login(&state.db, username, &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {

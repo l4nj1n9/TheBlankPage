@@ -13,6 +13,10 @@ struct SettingsTemplate {
     error: String,
     message: String,
     csrf_token: String,
+    username: String,
+    email: String,
+    public_name: String,
+    site_name: String,
     time_format: String,
     timezone: String,
     smtp_host: String,
@@ -35,7 +39,15 @@ struct SettingsRow {
     smtp_tls: String,
 }
 
-async fn load(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
+#[derive(Clone)]
+struct AuthorRow {
+    username: String,
+    email: String,
+    public_name: String,
+    site_name: String,
+}
+
+async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
     let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
@@ -51,29 +63,40 @@ async fn load(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
     })
 }
 
-pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
-        return r;
-    }
-    let csrf =
-        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
-    let mut h = HeaderMap::new();
-    h.insert(
-        header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
-    );
-    let s = match load(&state.db).await {
-        Ok(s) => s,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    };
+async fn load_author(pool: &sqlx::SqlitePool) -> Result<AuthorRow, String> {
+    let row = sqlx::query("SELECT username, email, public_name, site_name FROM author LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    use sqlx::Row;
+    Ok(AuthorRow {
+        username: row.get("username"),
+        email: row.get("email"),
+        public_name: row.get("public_name"),
+        site_name: row.get("site_name"),
+    })
+}
+
+fn render_page(
+    h: HeaderMap,
+    s: SettingsRow,
+    a: AuthorRow,
+    csrf: String,
+    error: String,
+    message: String,
+) -> Response {
     (
         h,
         Html(
             SettingsTemplate {
                 title: "Settings",
-                error: String::new(),
-                message: String::new(),
+                error,
+                message,
                 csrf_token: csrf,
+                username: a.username,
+                email: a.email,
+                public_name: a.public_name,
+                site_name: a.site_name,
                 time_format: s.time_format,
                 timezone: s.timezone,
                 smtp_host: s.smtp_host,
@@ -90,9 +113,46 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response
         .into_response()
 }
 
+pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    let s = match load_settings(&state.db).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    let a = match load_author(&state.db).await {
+        Ok(a) => a,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    let message = if headers
+        .get("referer")
+        .and_then(|v| v.to_str().ok())
+        .map(|r| r.contains("saved=1"))
+        .unwrap_or(false)
+    {
+        "Settings saved.".into()
+    } else {
+        String::new()
+    };
+    render_page(h, s, a, csrf, String::new(), message)
+}
+
 #[derive(Deserialize)]
 pub struct FormData {
     pub csrf_token: String,
+    pub username: String,
+    pub email: String,
+    pub public_name: String,
+    pub site_name: String,
+    pub new_password: Option<String>,
     pub time_format: String,
     pub timezone: String,
     pub smtp_host: String,
@@ -114,24 +174,36 @@ pub async fn save(
     if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8 WHERE id=1")
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9 WHERE id=1")
         .bind(form.time_format.trim()).bind(form.timezone.trim()).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim())
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now)
         .execute(&state.db).await;
+    // update author
+    let username = form.username.trim();
+    let email = form.email.trim();
+    let public_name = form.public_name.trim();
+    let site_name = form.site_name.trim();
+    if !username.is_empty() && !email.is_empty() && !public_name.is_empty() && !site_name.is_empty()
+    {
+        let _ = sqlx::query("UPDATE author SET username=?1, email=?2, public_name=?3, site_name=?4, updated_at=?5 WHERE id=(SELECT id FROM author LIMIT 1)")
+            .bind(username).bind(email).bind(public_name).bind(site_name).bind(&now).execute(&state.db).await;
+        if let Some(pw) = form
+            .new_password
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            if pw.len() >= 8 {
+                if let Ok(hash) = crate::auth::hash_password(&pw) {
+                    let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=(SELECT id FROM author LIMIT 1)").bind(hash).bind(&now).execute(&state.db).await;
+                }
+            }
+        }
+    }
     Redirect::to("/author/settings?saved=1").into_response()
-}
-
-#[derive(Deserialize)]
-pub struct SmtpTestForm {
-    pub csrf_token: String,
-    pub smtp_host: String,
-    pub smtp_port: i64,
-    pub smtp_username: String,
-    pub smtp_password: String,
-    pub smtp_from: String,
-    pub smtp_tls: String,
-    pub time_format: Option<String>,
-    pub timezone: Option<String>,
 }
 
 pub async fn test_smtp(
@@ -153,7 +225,6 @@ pub async fn test_smtp(
         from: form.smtp_from.trim().to_string(),
         tls: form.smtp_tls.trim().to_string(),
     };
-    // send test to from address / author email
     let to = form.smtp_from.trim().to_string();
     let result = crate::mail::send_mail(
         &settings,
@@ -169,40 +240,85 @@ pub async fn test_smtp(
         header::SET_COOKIE,
         crate::auth::csrf_cookie(&csrf).parse().unwrap(),
     );
-    let s = load(&state.db).await.unwrap_or(SettingsRow {
-        time_format: "YYYY-MM-DD HH:mm".into(),
-        timezone: "UTC".into(),
-        smtp_host: settings.host.clone(),
-        smtp_port: form.smtp_port,
-        smtp_username: settings.username.clone(),
-        smtp_password: settings.password.clone(),
-        smtp_from: settings.from.clone(),
-        smtp_tls: settings.tls.clone(),
-    });
+    let s = load_settings(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response());
+    let a = load_author(&state.db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response());
+    let (s, a) = match (s, a) {
+        (Ok(s), Ok(a)) => (s, a),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
     let (error, message) = match result {
         Ok(_) => (String::new(), "SMTP test sent successfully.".into()),
         Err(e) => (format!("SMTP test failed: {e}"), String::new()),
     };
-    (
-        h,
-        Html(
-            SettingsTemplate {
-                title: "Settings",
-                error,
-                message,
-                csrf_token: csrf,
-                time_format: s.time_format,
-                timezone: s.timezone,
-                smtp_host: s.smtp_host,
-                smtp_port: s.smtp_port,
-                smtp_username: s.smtp_username,
-                smtp_password: s.smtp_password,
-                smtp_from: s.smtp_from,
-                smtp_tls: s.smtp_tls,
+    render_page(h, s, a, csrf, error, message)
+}
+
+#[derive(Deserialize)]
+pub struct SmtpTestForm {
+    pub csrf_token: String,
+    pub smtp_host: String,
+    pub smtp_port: i64,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub smtp_from: String,
+    pub smtp_tls: String,
+    pub time_format: Option<String>,
+    pub timezone: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SmtpTestJson {
+    pub smtp_host: String,
+    pub smtp_port: i64,
+    pub smtp_username: String,
+    pub smtp_password: String,
+    pub smtp_from: String,
+    pub smtp_tls: String,
+}
+
+pub async fn test_smtp_api(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Json(form): axum::Json<SmtpTestJson>,
+) -> Response {
+    match crate::auth::author_exists(&state.db).await {
+        Ok(true) => {
+            if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+                return r;
             }
-            .render()
-            .unwrap_or_default(),
-        ),
+        }
+        Ok(false) => {}
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+    let settings = crate::mail::SmtpSettings {
+        host: form.smtp_host.trim().to_string(),
+        port: form.smtp_port as u16,
+        username: form.smtp_username.trim().to_string(),
+        password: form.smtp_password.clone(),
+        from: form.smtp_from.trim().to_string(),
+        tls: form.smtp_tls.trim().to_string(),
+    };
+    let to = form.smtp_from.trim().to_string();
+    match crate::mail::send_mail(
+        &settings,
+        &to,
+        "The Blank Page SMTP test",
+        "SMTP test successful.",
     )
-        .into_response()
+    .await
+    {
+        Ok(_) => {
+            axum::Json(serde_json::json!({"ok": true, "message": "SMTP test sent successfully."}))
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"ok": false, "message": e.to_string()})),
+        )
+            .into_response(),
+    }
 }

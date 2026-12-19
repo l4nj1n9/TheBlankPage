@@ -5,11 +5,20 @@
 <section class="form-card">
   {% if message != "" %}<p class="muted" style="color:#1f6a3a;">{{ message }}</p>{% endif %}
   {% if error != "" %}<p class="muted" style="color:#8a2d2d;">{{ error }}</p>{% endif %}
-  <form method="post" action="/author/settings" class="form-stack">
+  <form method="post" action="/author/settings" class="form-stack" id="settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+
+    <h2>Author account</h2>
+    <div class="field"><label for="username">Username</label><input id="username" name="username" type="text" value="{{ username }}" autocomplete="username" required /></div>
+    <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" value="{{ email }}" autocomplete="email" required /></div>
+    <div class="field"><label for="public_name">Public author name</label><input id="public_name" name="public_name" type="text" value="{{ public_name }}" required /></div>
+    <div class="field"><label for="site_name">Site name</label><input id="site_name" name="site_name" type="text" value="{{ site_name }}" required /></div>
+    <div class="field"><label for="new_password">New password (leave blank to keep current)</label><input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" /></div>
+
     <h2>Display</h2>
     <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" /></div>
     <div class="field"><label for="timezone">Timezone (IANA, e.g. Europe/Paris)</label><input id="timezone" name="timezone" type="text" value="{{ timezone }}" /></div>
+
     <h2>SMTP</h2>
     <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" value="{{ smtp_host }}" /></div>
     <div class="field"><label for="smtp_port">SMTP port</label><input id="smtp_port" name="smtp_port" type="number" value="{{ smtp_port }}" /></div>
@@ -25,8 +34,36 @@
     </div>
     <div class="form-actions">
       <button type="submit" class="btn-primary">Save settings</button>
-      <button type="submit" class="btn-secondary" formaction="/author/settings/test-smtp" formmethod="post">Test SMTP</button>
+      <button type="button" class="btn-secondary" id="test-smtp-btn">Test SMTP</button>
+      <span id="smtp-test-status" class="muted"></span>
     </div>
   </form>
 </section>
+<script>
+(() => {
+  const btn = document.getElementById('test-smtp-btn');
+  const status = document.getElementById('smtp-test-status');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    status.textContent = 'Testing SMTP…';
+    try {
+      const body = {
+        smtp_host: document.getElementById('smtp_host').value,
+        smtp_port: parseInt(document.getElementById('smtp_port').value || '587', 10),
+        smtp_username: document.getElementById('smtp_username').value,
+        smtp_password: document.getElementById('smtp_password').value,
+        smtp_from: document.getElementById('smtp_from').value,
+        smtp_tls: document.getElementById('smtp_tls').value,
+      };
+      const res = await fetch('/api/smtp/test', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      status.textContent = data.message || (res.ok ? 'OK' : 'Failed');
+      status.style.color = res.ok ? '#1f6a3a' : '#8a2d2d';
+    } catch (e) {
+      status.textContent = 'SMTP test failed.';
+      status.style.color = '#8a2d2d';
+    }
+  });
+})();
+</script>
 {% endblock %}
