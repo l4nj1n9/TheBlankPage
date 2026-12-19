@@ -274,17 +274,61 @@ async function main() {
     if (liveLastSeq !== -1) return; // only on first load
     try {
       const res = await fetch(`/api/logs/${encodeURIComponent(logId)}/snapshot`);
-      if (!res.ok) return;
-      const snap = await res.json();
-      if (snap && typeof snap.seq === 'number' && typeof snap.text === 'string') {
-        liveBaseState = { text: snap.text, cursor: snap.text.length, selection: null };
-        liveBaseSeq = snap.seq;
-        liveLastSeq = snap.seq;
-        engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
-        renderAtTime(engine.durationMs);
-        setStatus(`Snapshot loaded (seq ${snap.seq}). Loading events…`);
+      if (res.ok) {
+        const snap = await res.json();
+        if (snap && typeof snap.seq === 'number' && typeof snap.text === 'string') {
+          liveBaseState = { text: snap.text, cursor: snap.text.length, selection: null };
+          liveBaseSeq = snap.seq;
+          liveLastSeq = snap.seq;
+        }
       }
     } catch (_) { /* snapshot optional */ }
+
+    // Load events (after snapshot if any) so text appears even before WS catchup.
+    try {
+      const from = liveLastSeq >= 0 ? liveLastSeq + 1 : 0;
+      const evRes = await fetch(`/api/logs/${encodeURIComponent(logId)}/events?from_seq=${from}`);
+      if (evRes.ok) {
+        const data = await evRes.json();
+        const events = Array.isArray(data) ? data : (data.events || []);
+        for (const e of events) {
+          if (typeof e.seq === 'number' && e.seq > liveLastSeq) {
+            liveEvents.push(e);
+            liveLastSeq = e.seq;
+          }
+        }
+      }
+    } catch (_) { /* events optional */ }
+
+    try {
+      engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
+      renderAtTime(engine.durationMs);
+      const cur = engine.stateAt(engine.indexAtTime(engine.durationMs));
+      setStatus(`Loaded ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
+    } catch (err) {
+      console.warn('Snapshot replay failed, retrying full replay', err);
+      await refetchFullReplay();
+    }
+  }
+
+  async function refetchFullReplay() {
+    try {
+      const evRes = await fetch(`/api/logs/${encodeURIComponent(logId)}/events?from_seq=0`);
+      if (!evRes.ok) return;
+      const data = await evRes.json();
+      const events = Array.isArray(data) ? data : (data.events || []);
+      liveEvents = events.filter(e => typeof e.seq === 'number');
+      liveLastSeq = liveEvents.length ? liveEvents[liveEvents.length - 1].seq : -1;
+      liveBaseState = null;
+      liveBaseSeq = -1;
+      engine = new ReplayEngine(liveEvents, 200, null, -1);
+      renderAtTime(engine.durationMs);
+      const cur = engine.stateAt(engine.indexAtTime(engine.durationMs));
+      setStatus(`Recovered full replay: ${liveEvents.length} events, ${cur.text.length} chars.`);
+    } catch (err) {
+      console.error('Full replay recovery failed', err);
+      setStatus(`Replay error: ${err.message}`);
+    }
   }
 
   async function connectLive() {
@@ -317,7 +361,19 @@ async function main() {
           setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
         } catch (err) {
           console.error('Replay apply error', err, e);
-          setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}) — render error: ${err.message}`);
+          // Try without snapshot base first.
+          try {
+            engine = new ReplayEngine(liveEvents, 200, null, -1);
+            liveBaseState = null;
+            liveBaseSeq = -1;
+            if (liveFollowing) { currentTimeMs = engine.durationMs; renderAtTime(currentTimeMs); }
+            else { syncControls(); }
+            const cur = engine.stateAt(engine.indexAtTime(engine.durationMs));
+            setStatus(`Live (recovered): ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
+          } catch (_) {
+            setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}) — render error: ${err.message}. Recovering…`);
+            refetchFullReplay();
+          }
         }
       } else if (msg.type === 'error') {
         setStatus(`Live error: ${msg.message}`);
