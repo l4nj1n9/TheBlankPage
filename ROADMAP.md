@@ -42,7 +42,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [ ] Tests: transitions/idempotency exist; added focused auth/CSRF/token-validation tests (WS author gate relies on token validation). Still missing: route-level auth guard coverage, WS integration rejection test, deterministic replay harness.
 
 ### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
-- M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope).
+- M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope). (partial: paste emits `text_paste`; undo/redo emit marker events via keydown heuristic; actual text effects still emitted as diffs)
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery).
 - M4: replay/final text/public pages.
 - M5: scheduling/dashboard/cancel/trash/stats. (basic cancel action + cancel message added)

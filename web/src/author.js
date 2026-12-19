@@ -158,6 +158,7 @@ async function main() {
     lastCursorPos: null,
     lastSelection: null,
     suppressSelectionEvents: false,
+    pendingPaste: false,
   };
 
   let ws = null;
@@ -280,6 +281,21 @@ async function main() {
 
   updateCounts();
   setStatus(restored ? 'Draft restored from this browser.' : 'Ready.');
+  root.addEventListener('paste', () => {
+    state.pendingPaste = true;
+    setTimeout(() => { state.pendingPaste = false; }, 500);
+  });
+  root.addEventListener('keydown', (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod) return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) {
+      emitPayload({ type: 'history_undo' });
+    } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+      emitPayload({ type: 'history_redo' });
+    }
+  });
+
   connectWs();
 
   const editor = await Editor.make()
@@ -294,7 +310,11 @@ async function main() {
           if (!diff) return;
           state.suppressSelectionEvents = true;
           const tMs = nowMs(state.startedAt);
-          const textEvent = textEventFromDiff(state.seq, tMs, diff); // local shape for kind/payload
+          let textEvent = textEventFromDiff(state.seq, tMs, diff); // local shape for kind/payload
+          if (state.pendingPaste) {
+            state.pendingPaste = false;
+            textEvent = { payload: { type: 'text_paste', start: diff.start, end: diff.end, text: diff.inserted } };
+          }
           emitPayload(textEvent.payload);
           const cursorPos = cursorPosAfterDiff(diff);
           emitPayload({ type: 'cursor_move', pos: cursorPos });
