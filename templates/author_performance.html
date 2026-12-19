@@ -32,7 +32,8 @@
       <div class="editor-actions">
         <button type="button" id="export-log">Export event log (JSON)</button>
         <button type="button" id="clear-draft">Clear local draft</button>
-        <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Start</button></form>
+        <span id="start-warning" class="muted" style="color:#8a2d2d;"></span>
+        <form method="post" id="start-form" action="/author/performances/{{ performance_id }}/start" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" id="start-btn">Start performance</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">End</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Publish</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish</button></form>
@@ -45,5 +46,34 @@
       </div>
     </main>
     <script src="/static/author.js"></script>
+    <script>
+    (() => {
+      const startForm = document.getElementById('start-form');
+      const warning = document.getElementById('start-warning');
+      const status = document.getElementById('session-status')?.textContent?.trim();
+      const startAt = document.getElementById('editor')?.dataset.startAt;
+      if (!startForm) return;
+      if (['active','completed','cancelled','trashed'].includes(status)) { startForm.style.display='none'; return; }
+      let bigGap = false;
+      if (startAt) {
+        const planned = Date.parse(startAt);
+        if (!Number.isNaN(planned)) {
+          const diffMin = Math.round(Math.abs(Date.now() - planned) / 60000);
+          if (diffMin > 15) {
+            bigGap = true;
+            const msg = 'Planned start is ' + diffMin + ' min away from now.';
+            if (warning) warning.textContent = msg + ' Confirm before starting.';
+            startForm.addEventListener('submit', (e) => {
+              if (!confirm(msg + '\n\nStart this performance now?')) e.preventDefault();
+            });
+          }
+        }
+      }
+      // Session starts when author connects to it (auto-start if gap is acceptable).
+      if (!bigGap && ['scheduled','draft'].includes(status)) {
+        startForm.submit();
+      }
+    })();
+    </script>
   </body>
 </html>
