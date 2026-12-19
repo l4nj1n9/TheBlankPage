@@ -105,6 +105,9 @@ struct AuthorDashboardTemplate {
     live_title: String,
     live_log_id: String,
     csrf_token: String,
+    total_count: i64,
+    scheduled_count: i64,
+    completed_count: i64,
 }
 
 pub async fn author_dashboard(
@@ -125,12 +128,29 @@ pub async fn author_dashboard(
         axum::http::header::SET_COOKIE,
         crate::auth::csrf_cookie(&csrf).parse().unwrap(),
     );
+    let total_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances")
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    let scheduled_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE status='scheduled'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
+    let completed_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE status='completed'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(0);
     let tpl = AuthorDashboardTemplate {
         title: "Author dashboard",
         live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
         live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
         csrf_token: csrf,
+        total_count,
+        scheduled_count,
+        completed_count,
     };
     match tpl.render() {
         Ok(html) => (h, Html(html)).into_response(),

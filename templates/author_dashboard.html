@@ -4,6 +4,12 @@
   <p class="eyebrow">Author</p>
   <h1>Dashboard</h1>
   <p class="lede">Manage writing sessions and access the editor.</p>
+
+  <div class="status-grid">
+    <article class="status-card"><h2>Total</h2><p>{{ total_count }}</p></article>
+    <article class="status-card"><h2>Scheduled</h2><p>{{ scheduled_count }}</p></article>
+    <article class="status-card"><h2>Completed</h2><p>{{ completed_count }}</p></article>
+  </div>
 </section>
 
 <section class="status-grid" aria-label="Author actions">
