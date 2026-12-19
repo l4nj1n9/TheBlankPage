@@ -52,5 +52,41 @@
     <label>Email <input type="email" name="email" required /></label>
     <button type="submit">Subscribe</button>
   </form>
+  <p style="margin-top:1rem;"><button type="button" id="enable-push" class="btn-primary">Enable browser notifications</button> <span id="push-status" class="muted"></span></p>
 </section>
+<script>
+(async () => {
+  const btn = document.getElementById('enable-push');
+  const status = document.getElementById('push-status');
+  if (!btn || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    if (btn) btn.style.display = 'none';
+    return;
+  }
+  function b64uToUint8Array(base64String) {
+    const padding = '='.repeat((4 - base64String.length % 4) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; ++i) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  btn.addEventListener('click', async () => {
+    try {
+      status.textContent = 'Requesting permission…';
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { status.textContent = 'Permission denied.'; return; }
+      const reg = await navigator.serviceWorker.register('/static/sw.js');
+      const keyRes = await fetch('/api/push/vapid-public-key');
+      if (!keyRes.ok) { status.textContent = 'Push not configured.'; return; }
+      const { publicKey } = await keyRes.json();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToUint8Array(publicKey) });
+      const res = await fetch('/api/push/subscribe', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(sub) });
+      status.textContent = res.ok ? 'Notifications enabled.' : 'Subscription failed.';
+    } catch (e) {
+      status.textContent = 'Push setup failed.';
+      console.error(e);
+    }
+  });
+})();
+</script>
 {% endblock %}

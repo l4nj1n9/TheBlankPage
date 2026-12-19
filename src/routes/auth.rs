@@ -217,6 +217,7 @@ pub async fn setup_post(
         tls: form.smtp_tls.unwrap_or_else(|| "starttls".into()),
     };
     let _ = crate::mail::save_settings(&state.db, &smtp).await;
+    let _ = crate::push::ensure_vapid(&state.db).await;
     match auth::verify_login(&state.db, username, &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {

@@ -131,8 +131,9 @@ pub async fn create_performance(
                 crate::mail::spawn_notify_subscribers(
                     state.db.clone(),
                     "New performance".into(),
-                    body,
+                    body.clone(),
                 );
+                crate::push::spawn_notify_push(state.db.clone(), "New performance".into(), body);
             }
             Redirect::to(&format!("/author/performances/{}", perf.id)).into_response()
         }
@@ -317,10 +318,15 @@ pub async fn cancel_performance(
                 let body = format!(
                     "Performance cancelled: {}\n{}\n\nView: /performances/{}",
                     perf.title,
-                    msg.unwrap_or_default(),
+                    msg.clone().unwrap_or_default(),
                     perf.id
                 );
                 crate::mail::spawn_notify_subscribers(
+                    state.db.clone(),
+                    "Performance cancelled".into(),
+                    body.clone(),
+                );
+                crate::push::spawn_notify_push(
                     state.db.clone(),
                     "Performance cancelled".into(),
                     body,

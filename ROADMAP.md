@@ -46,7 +46,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery). (partial: reconnect + pending-ack queue, offline/pending status text; replay JS bootstraps from latest snapshot when available)
 - M4: replay/final text/public pages. (public page has basic countdown for scheduled performances)
 - M5: scheduling/dashboard/cancel/trash/stats. (basic cancel + trash/restore actions added; dashboard shows basic counts; stats still minimal)
-- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints + email subscription capture with double opt-in confirmation; SMTP configured at setup; basic notification emails on scheduled publish/cancel when SMTP configured; unsubscribe endpoint; push subscription storage endpoint scaffolded; no VAPID/send SW yet, no retry queue)
+- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS + email subscription with double opt-in + unsubscribe; SMTP configured at setup; basic notification emails on scheduled publish/cancel; VAPID keys generated/stored at setup, SW (`static/sw.js`) + browser subscribe flow, push send on same events; no retry queue/templates; VAPID keygen currently uses Node)
 - M7: hardening/release.
 
 ## 5. Known limitations / debt (current prototype)

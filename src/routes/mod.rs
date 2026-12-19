@@ -15,6 +15,16 @@ pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::home))
         .route("/health", get(health::health))
+        .route("/feed.xml", get(feeds::rss))
+        .route("/calendar.ics", get(feeds::ics))
+        .route("/subscribe", post(subscriptions::subscribe))
+        .route("/subscribe/confirm", get(subscriptions::confirm))
+        .route("/unsubscribe", get(subscriptions::unsubscribe))
+        .route(
+            "/api/push/vapid-public-key",
+            get(subscriptions::vapid_public_key),
+        )
+        .route("/api/push/subscribe", post(subscriptions::push_subscribe))
         .route("/login", get(auth::login_page).post(auth::login_post))
         .route("/setup", get(auth::setup_page).post(auth::setup_post))
         .route(

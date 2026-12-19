@@ -110,3 +110,13 @@ pub async fn push_subscribe(
     .execute(&state.db).await;
     (StatusCode::OK, "ok").into_response()
 }
+
+pub async fn vapid_public_key(State(state): State<AppState>) -> Response {
+    match crate::push::ensure_vapid(&state.db).await {
+        Ok(v) if !v.public.is_empty() => {
+            axum::Json(serde_json::json!({"publicKey": v.public})).into_response()
+        }
+        Ok(_) => (StatusCode::NOT_FOUND, "vapid not configured").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
