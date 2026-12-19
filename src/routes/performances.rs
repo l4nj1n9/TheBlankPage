@@ -23,10 +23,25 @@ pub async fn new_performance_page(
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
-    let csrf = crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let mut h = axum::http::HeaderMap::new();
-    h.insert(axum::http::header::SET_COOKIE, crate::auth::csrf_cookie(&csrf).parse().unwrap());
-    (h, Html(NewPerformanceTemplate { title: "New performance", csrf_token: csrf }.render().unwrap_or_else(|_| "template error".into()))).into_response()
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        Html(
+            NewPerformanceTemplate {
+                title: "New performance",
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_else(|_| "template error".into()),
+        ),
+    )
+        .into_response()
 }
 
 fn empty_to_none(v: Option<String>) -> Option<String> {
@@ -70,7 +85,9 @@ pub async fn create_performance(
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
-    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) { return r; }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
     let target_kind = match empty_to_none(form.target_kind).as_deref() {
         None => None,
         Some("words") => Some(TargetKind::Words),
@@ -157,16 +174,32 @@ pub async fn author_performance_page(
         } else {
             "false".into()
         },
-        show_spectator_count: if perf.show_spectator_count { "true".into() } else { "false".into() },
-        csrf_token: crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token),
+        show_spectator_count: if perf.show_spectator_count {
+            "true".into()
+        } else {
+            "false".into()
+        },
+        csrf_token: crate::auth::csrf_from_cookie(&headers)
+            .unwrap_or_else(crate::auth::generate_csrf_token),
     };
     let mut h = axum::http::HeaderMap::new();
-    h.insert(axum::http::header::SET_COOKIE, crate::auth::csrf_cookie(&tpl.csrf_token.clone()).parse().unwrap());
-    (h, Html(tpl.render().unwrap_or_else(|_| "template error".into()))).into_response()
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&tpl.csrf_token.clone())
+            .parse()
+            .unwrap(),
+    );
+    (
+        h,
+        Html(tpl.render().unwrap_or_else(|_| "template error".into())),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
-pub struct ActionForm { pub csrf_token: String }
+pub struct ActionForm {
+    pub csrf_token: String,
+}
 
 pub async fn start_performance(
     State(state): State<AppState>,
@@ -174,8 +207,12 @@ pub async fn start_performance(
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
-    if let Err(r) = crate::auth::check_auth(&state, &headers).await { return r; }
-    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) { return r; }
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
     match performance_store::start_performance(&state.db, &id).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
@@ -188,8 +225,12 @@ pub async fn end_performance(
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
-    if let Err(r) = crate::auth::check_auth(&state, &headers).await { return r; }
-    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) { return r; }
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
     match performance_store::end_performance(&state.db, &id).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
@@ -202,8 +243,12 @@ pub async fn publish_performance(
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
-    if let Err(r) = crate::auth::check_auth(&state, &headers).await { return r; }
-    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) { return r; }
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
     match performance_store::set_published(&state.db, &id, true).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
@@ -216,9 +261,41 @@ pub async fn unpublish_performance(
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
-    if let Err(r) = crate::auth::check_auth(&state, &headers).await { return r; }
-    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) { return r; }
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
     match performance_store::set_published(&state.db, &id, false).await {
+        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CancelForm {
+    pub csrf_token: String,
+    pub cancel_message: Option<String>,
+}
+
+pub async fn cancel_performance(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CancelForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let msg = form.cancel_message.and_then(|s| {
+        let t = s.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    });
+    match performance_store::cancel_performance(&state.db, &id, msg).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
@@ -341,6 +418,7 @@ struct PerformanceTemplate {
     char_count: String,
     duration: String,
     event_count: String,
+    cancel_message: String,
 }
 
 pub async fn performance_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -427,6 +505,7 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         char_count: chars.to_string(),
         duration,
         event_count: event_count.to_string(),
+        cancel_message: perf.cancel_message.unwrap_or_default(),
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }

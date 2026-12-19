@@ -246,7 +246,9 @@ pub async fn start_performance(
         ));
     }
     // Emit editor.start marker if log is empty.
-    let seq = crate::events::store::next_seq(pool, &perf.log_id).await.map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    let seq = crate::events::store::next_seq(pool, &perf.log_id)
+        .await
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
     if seq == 0 {
         let event = crate::events::model::EventEnvelope {
             event_id: uuid::Uuid::new_v4().to_string(),
@@ -275,7 +277,9 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
         });
     }
     // Emit editor.end marker.
-    let seq = crate::events::store::next_seq(pool, &perf.log_id).await.map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+    let seq = crate::events::store::next_seq(pool, &perf.log_id)
+        .await
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
     let end_event = crate::events::model::EventEnvelope {
         event_id: uuid::Uuid::new_v4().to_string(),
         schema_version: 2,
@@ -297,6 +301,37 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
     .bind(id)
     .execute(pool)
     .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+pub async fn cancel_performance(
+    pool: &SqlitePool,
+    id: &str,
+    message: Option<String>,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    match perf.status {
+        PerformanceStatus::Scheduled | PerformanceStatus::Draft => {}
+        s => {
+            return Err(PerformanceError::InvalidTransition {
+                from: s,
+                to: PerformanceStatus::Cancelled,
+            });
+        }
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET status='cancelled', cancel_message=?1, updated_at=?2 WHERE id=?3 AND status IN ('draft','scheduled')"
+    ).bind(message).bind(&now).bind(id).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(
             "performance state changed concurrently".into(),
@@ -431,19 +466,24 @@ mod tests {
     #[tokio::test]
     async fn create_start_end_performance() {
         let pool = test_pool().await;
-        let p = create_performance(&pool, CreatePerformanceInput {
-            title: "Test".into(),
-            description: None,
-            planned_start_at: None,
-            planned_duration_minutes: None,
-            target_kind: None,
-            target_value: None,
-            published: Some(true),
-            start_at_time: None,
-            end_at_scheduled_time: None,
-            show_spectator_count: None,
-            scheduled: Some(false),
-        }).await.unwrap();
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Test".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(p.status, PerformanceStatus::Draft);
 
         let started = start_performance(&pool, &p.id).await.unwrap();
@@ -452,16 +492,60 @@ mod tests {
         let ended = end_performance(&pool, &p.id).await.unwrap();
         assert_eq!(ended.status, PerformanceStatus::Completed);
 
-        let events = crate::events::store::read_events(&pool, &ended.log_id).await.unwrap();
-        assert!(events.iter().any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorStart)));
-        assert!(events.iter().any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorEnd)));
+        let events = crate::events::store::read_events(&pool, &ended.log_id)
+            .await
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorStart))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.payload, crate::events::model::EventPayload::EditorEnd))
+        );
     }
 
     #[tokio::test]
     async fn cannot_start_two_active_performances() {
         let pool = test_pool().await;
-        let a = create_performance(&pool, CreatePerformanceInput { title: "A".into(), description: None, planned_start_at: None, planned_duration_minutes: None, target_kind: None, target_value: None, published: Some(true), start_at_time: None, end_at_scheduled_time: None, show_spectator_count: None, scheduled: None }).await.unwrap();
-        let b = create_performance(&pool, CreatePerformanceInput { title: "B".into(), description: None, planned_start_at: None, planned_duration_minutes: None, target_kind: None, target_value: None, published: Some(true), start_at_time: None, end_at_scheduled_time: None, show_spectator_count: None, scheduled: None }).await.unwrap();
+        let a = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "A".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+            },
+        )
+        .await
+        .unwrap();
+        let b = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "B".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+            },
+        )
+        .await
+        .unwrap();
         start_performance(&pool, &a.id).await.unwrap();
         let err = start_performance(&pool, &b.id).await.unwrap_err();
         assert!(matches!(err, PerformanceError::Conflict(_)));

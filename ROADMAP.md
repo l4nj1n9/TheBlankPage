@@ -38,15 +38,15 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] Step 1 (done): renamed session->performance (code/routes/templates), status model realigned to `draft|scheduled|active|completed|cancelled|trashed` (no `waiting` DB status), new `performances` migration (old 0003-0005 replaced). **DB reset required** (`rm -f data/the-blank-page.db*` then run).
 - [x] Step 2 (partial): event envelope v2 (`event_id`, `schema_version`, `seq`, `t_ms` server timestamp, optional `client_ts_ms`), idempotent insert by `(log_id,event_id)`, event types extended (`text_paste`, `history_undo/redo`, `editor_start/end`) in contract + state/replay handling, snapshots table + basic save/latest read added; periodic snapshot every 50 events. **DB reset required** again (0002 rewritten). TODO: snapshot-based seek/resume, full undo/redo text-effect capture, editor.start/end emission.
 - [x] Step 3 (partial): WS author role checks auth token; JS still needs cleanup for old naming.
-- [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup. **Missing (spec):** CSRF on all author POST forms, rate limiting, password reset, secure cookie flags for HTTPS/prod config, first-run setup lock hardening.
-- [ ] Tests: transitions, idempotency, deterministic replay, full auth guard coverage.
+- [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and performance create/start/end/publish/unpublish/cancel actions. **Missing (spec):** rate limiting, password reset, secure cookie flags for HTTPS/prod config, first-run setup lock hardening, broader CSRF coverage audit.
+- [ ] Tests: transitions, idempotency, deterministic replay, full auth/CSRF guard coverage, WS author rejection.
 
 ### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
 - M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope).
 - M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery).
 - M4: replay/final text/public pages.
-- M5: scheduling/dashboard/cancel/trash/stats.
-- M6: RSS/ICS/mailing/push/email. (RSS/ICS basic endpoints added)
+- M5: scheduling/dashboard/cancel/trash/stats. (basic cancel action + cancel message added)
+- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS endpoints added)
 - M7: hardening/release.
 
 ## 5. Known limitations / debt (current prototype)
@@ -56,8 +56,8 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - Event envelope lacks `event_id`/schema version/client timestamp/idempotency/snapshots/undo/redo/paste/start/end.
 - `session` naming/routes permeate code and UI.
 - No public waiting page/countdown, no spectator position persistence.
-- No RSS/ICS/notifications/mailing.
-- No trash/cancel flows.
+- RSS/ICS exist as basic endpoints; no notifications/mailing/subscriptions.
+- Cancel flow exists (basic); no trash/restore flow.
 - Stats are minimal (words/chars/events/duration only).
 
 ## 6. How to build / run / verify
@@ -78,9 +78,9 @@ Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNB
 
 ## 7. Suggested next step
 
-Execute **A1** in small commits (after DB reset decision confirmed = yes): 
-1) migration/model rename to performance + status realignment, 
-2) event envelope v2 + idempotency + snapshots, 
-3) route/template/JS rename + WS validation, 
-4) minimal auth guard. 
+Continue A1/M1-M3 foundations in small commits:
+1. Add focused auth/CSRF/WS-author-rejection tests; run `cargo fmt && cargo test`.
+2. Finish A1 foundations: snapshot read/seek use path, emit/use `editor.start/end` consistently on client where appropriate, JS naming/contract cleanup.
+3. Implement M2/M3 editor+live fidelity: capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
+4. Implement M4+ flows: waiting/countdown/live public page states, cancel/trash dashboard/settings, notifications, stats, security/accessibility hardening.
 Update README/ROADMAP and commit after each significant step.

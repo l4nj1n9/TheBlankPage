@@ -5,6 +5,7 @@
   <h1>{{ performance_title }}</h1>
   <p class="muted">Status: {{ status }}{% if start_at != "" %} · Start: {{ start_at }}{% endif %}{% if end_at != "" %} · End: {{ end_at }}{% endif %}</p>
   {% if description != "" %}<p class="lede">{{ description }}</p>{% endif %}
+{% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
 </section>
 <section class="status-grid">
   <article class="status-card">
