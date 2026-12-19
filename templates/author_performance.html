@@ -33,7 +33,7 @@
         <button type="button" id="export-log">Export event log (JSON)</button>
         <button type="button" id="clear-draft">Clear local draft</button>
         <span id="start-warning" class="muted" style="color:#8a2d2d;"></span>
-        <form method="post" id="start-form" action="/author/performances/{{ performance_id }}/start" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" id="start-btn">Start performance</button></form>
+        <form method="post" id="start-form" action="/author/performances/{{ performance_id }}/start" style="display:none"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /></form>
         <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">End</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Publish</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish</button></form>
@@ -62,7 +62,13 @@
           if (diffMin > 15) {
             bigGap = true;
             const msg = 'Planned start is ' + diffMin + ' min away from now.';
-            if (warning) warning.textContent = msg + ' Confirm before starting.';
+            if (warning) warning.textContent = msg;
+            startForm.style.display = 'inline';
+            const btn = document.createElement('button');
+            btn.type = 'submit';
+            btn.className = 'btn-primary';
+            btn.textContent = 'Confirm start now';
+            startForm.appendChild(btn);
             startForm.addEventListener('submit', (e) => {
               if (!confirm(msg + '\n\nStart this performance now?')) e.preventDefault();
             });

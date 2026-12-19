@@ -13,7 +13,9 @@
     <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" value="{{ email }}" autocomplete="email" required /></div>
     <div class="field"><label for="public_name">Public author name</label><input id="public_name" name="public_name" type="text" value="{{ public_name }}" required /></div>
     <div class="field"><label for="site_name">Site name</label><input id="site_name" name="site_name" type="text" value="{{ site_name }}" required /></div>
+    <div class="field"><label for="current_password">Current password (required to change password)</label><input id="current_password" name="current_password" type="password" autocomplete="current-password" /></div>
     <div class="field"><label for="new_password">New password (leave blank to keep current)</label><input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" /></div>
+    <div class="field"><label for="new_password_confirm">Confirm new password</label><input id="new_password_confirm" name="new_password_confirm" type="password" autocomplete="new-password" minlength="8" /></div>
 
     <h2>Display</h2>
     <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" /></div>
@@ -41,6 +43,10 @@
 </section>
 <script>
 (() => {
+  const tz = document.getElementById('timezone');
+  if (tz && (!tz.value || tz.value === 'UTC')) {
+    try { tz.value = Intl.DateTimeFormat().resolvedOptions().timeZone || tz.value || 'UTC'; } catch {}
+  }
   const btn = document.getElementById('test-smtp-btn');
   const status = document.getElementById('smtp-test-status');
   if (!btn) return;

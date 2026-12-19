@@ -4,6 +4,7 @@
 <section class="hero">
   <p class="eyebrow">Author</p>
   <h1>{{ page_title }}</h1>
+  {% if page_title == "Upcoming performances" %}<p><a class="btn-primary" href="/performances/new">New performance</a></p>{% endif %}
 </section>
 <section class="form-card">
   {% if performances.is_empty() %}
@@ -26,9 +27,15 @@
         <td style="padding:.4rem;">{{ p.date }}</td>
         <td style="padding:.4rem;">{{ p.time }}</td>
         <td style="padding:.4rem;">{{ p.status }}</td>
-        <td style="padding:.4rem;">
+        <td style="padding:.4rem; display:flex; gap:.4rem; flex-wrap:wrap;">
           <a class="btn-secondary" href="/performances/{{ p.id }}">View</a>
           <a class="btn-primary" href="/author/performances/{{ p.id }}">Edit</a>
+          {% if p.status == "scheduled" || p.status == "draft" %}
+          <form method="post" action="/author/performances/{{ p.id }}/start" style="display:inline" class="start-form" data-planned-start="{{ p.planned_start_at }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn-secondary">Start</button>
+          </form>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
@@ -36,4 +43,20 @@
   </table>
   {% endif %}
 </section>
+<script>
+(() => {
+  document.querySelectorAll('form.start-form[data-planned-start]').forEach((f) => {
+    const v = f.dataset.plannedStart;
+    if (!v) return;
+    const planned = Date.parse(v);
+    if (Number.isNaN(planned)) return;
+    const diffMin = Math.round(Math.abs(Date.now() - planned) / 60000);
+    if (diffMin <= 15) return;
+    f.addEventListener('submit', (e) => {
+      const msg = 'Planned start is ' + diffMin + ' min away from now.';
+      if (!confirm(msg + '\n\nStart this performance now?')) e.preventDefault();
+    });
+  });
+})();
+</script>
 {% endblock %}

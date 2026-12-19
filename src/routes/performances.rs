@@ -66,6 +66,8 @@ pub struct NewPerformanceForm {
     pub title: String,
     pub description: Option<String>,
     pub planned_start_at: Option<String>,
+    pub planned_start_date: Option<String>,
+    pub planned_start_time: Option<String>,
     pub planned_duration_minutes: Option<String>,
     pub target_kind: Option<String>,
     pub target_value: Option<String>,
@@ -106,8 +108,21 @@ pub async fn create_performance(
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
-    let start_now = form.start_now.as_deref() == Some("1");
+    let start_now = false; // "Start now" removed from UI; keep field parsing harmless.
     let mut planned_start_at = empty_to_none(form.planned_start_at);
+    let planned_date = empty_to_none(form.planned_start_date);
+    let planned_time = empty_to_none(form.planned_start_time);
+    if planned_start_at.is_none() {
+        if let Some(t) = planned_time.clone() {
+            let d = planned_date
+                .clone()
+                .unwrap_or_else(|| time::OffsetDateTime::now_utc().date().to_string());
+            planned_start_at = Some(format!("{d}T{t}"));
+        } else if let Some(d) = planned_date.clone() {
+            // date only: default to 00:00
+            planned_start_at = Some(format!("{d}T00:00"));
+        }
+    }
     // datetime-local comes as YYYY-MM-DDTHH:MM; normalize to RFC3339 (UTC assumed for now).
     if let Some(ref v) = planned_start_at {
         if v.len() == 16 && v.chars().nth(10) == Some('T') {
@@ -158,8 +173,8 @@ pub async fn create_performance(
                 );
                 crate::push::spawn_notify_push(state.db.clone(), "New performance".into(), body);
             }
-            if perf.status.as_str() == "scheduled" {
-                return Redirect::to("/author/performances").into_response();
+            if perf.status.as_str() == "scheduled" || perf.status.as_str() == "draft" {
+                return Redirect::to("/author/performances/upcoming").into_response();
             }
             Redirect::to(&format!("/author/performances/{}", perf.id)).into_response()
         }
@@ -741,6 +756,7 @@ pub struct AuthorPerfListItem {
     pub date: String,
     pub time: String,
     pub status: String,
+    pub planned_start_at: String,
 }
 
 #[derive(Template)]
@@ -749,6 +765,7 @@ struct AuthorPerfListTemplate {
     title: &'static str,
     page_title: &'static str,
     performances: Vec<AuthorPerfListItem>,
+    csrf_token: String,
 }
 
 fn split_dt(s: &Option<String>) -> (String, String) {
@@ -769,6 +786,8 @@ pub async fn author_upcoming_performances_page(
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -777,6 +796,7 @@ pub async fn author_upcoming_performances_page(
         .into_iter()
         .filter(|p| matches!(p.status.as_str(), "draft" | "scheduled" | "active"))
         .map(|p| {
+            let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
             let (date, time) = split_dt(&p.planned_start_at);
             AuthorPerfListItem {
                 id: p.id,
@@ -784,20 +804,30 @@ pub async fn author_upcoming_performances_page(
                 date,
                 time,
                 status: p.status.as_str().to_string(),
+                planned_start_at,
             }
         })
         .collect();
     items.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
-    Html(
-        AuthorPerfListTemplate {
-            title: "Upcoming performances",
-            page_title: "Upcoming performances",
-            performances: items,
-        }
-        .render()
-        .unwrap_or_else(|_| "template error".into()),
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        Html(
+            AuthorPerfListTemplate {
+                title: "Upcoming performances",
+                page_title: "Upcoming performances",
+                performances: items,
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_else(|_| "template error".into()),
+        ),
     )
-    .into_response()
+        .into_response()
 }
 
 pub async fn author_past_performances_page(
@@ -807,6 +837,8 @@ pub async fn author_past_performances_page(
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -815,6 +847,7 @@ pub async fn author_past_performances_page(
         .into_iter()
         .filter(|p| matches!(p.status.as_str(), "completed" | "cancelled" | "trashed"))
         .map(|p| {
+            let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
             let (date, time) = split_dt(&p.actual_ended_at.clone().or(p.planned_start_at.clone()));
             AuthorPerfListItem {
                 id: p.id,
@@ -822,18 +855,28 @@ pub async fn author_past_performances_page(
                 date,
                 time,
                 status: p.status.as_str().to_string(),
+                planned_start_at,
             }
         })
         .collect();
     items.sort_by(|a, b| b.date.cmp(&a.date).then(b.time.cmp(&a.time)));
-    Html(
-        AuthorPerfListTemplate {
-            title: "Past performances",
-            page_title: "Past performances",
-            performances: items,
-        }
-        .render()
-        .unwrap_or_else(|_| "template error".into()),
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        Html(
+            AuthorPerfListTemplate {
+                title: "Past performances",
+                page_title: "Past performances",
+                performances: items,
+                csrf_token: csrf,
+            }
+            .render()
+            .unwrap_or_else(|_| "template error".into()),
+        ),
     )
-    .into_response()
+        .into_response()
 }

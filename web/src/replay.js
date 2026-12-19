@@ -305,21 +305,26 @@ async function main() {
         if (e.seq <= liveLastSeq) return;
         liveEvents.push(e);
         liveLastSeq = e.seq;
-        engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
-        if (liveFollowing) {
-          currentTimeMs = engine.durationMs;
-          renderAtTime(currentTimeMs);
-          const cur = engine ? engine.stateAt(engine.indexAtTime(engine.durationMs)) : {text:''}; setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
-        } else {
-          syncControls();
-          const cur2 = engine ? engine.stateAt(engine.indexAtTime(engine.durationMs)) : {text:''}; setStatus(`Live updating: ${liveEvents.length} events, ${cur2.text.length} chars.`);
+        try {
+          engine = new ReplayEngine(liveEvents, 200, liveBaseState, liveBaseSeq);
+          if (liveFollowing) {
+            currentTimeMs = engine.durationMs;
+            renderAtTime(currentTimeMs);
+          } else {
+            syncControls();
+          }
+          const cur = engine.stateAt(engine.indexAtTime(engine.durationMs));
+          setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}), ${cur.text.length} chars.`);
+        } catch (err) {
+          console.error('Replay apply error', err, e);
+          setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}) — render error: ${err.message}`);
         }
       } else if (msg.type === 'error') {
         setStatus(`Live error: ${msg.message}`);
       } else if (msg.type === 'spectators') {
-        // shown in status for MVP
-        const base = `Live: ${liveEvents.length} events (seq ${liveLastSeq}).`;
-        setStatus(`${base} Spectators: ${msg.count}`);
+        const cur3 = engine ? engine.stateAt(Math.max(-1, engine.indexAtTime(engine.durationMs))) : (liveBaseState || {text:''});
+        const chars = (cur3 && typeof cur3.text === 'string') ? cur3.text.length : 0;
+        setStatus(`Live: ${liveEvents.length} events (seq ${liveLastSeq}), ${chars} chars. Spectators: ${msg.count}`);
       }
     });
     ws.addEventListener('close', () => {

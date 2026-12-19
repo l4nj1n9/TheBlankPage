@@ -113,7 +113,11 @@ fn render_page(
         .into_response()
 }
 
-pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
@@ -132,17 +136,17 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response
         Ok(a) => a,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
-    let message = if headers
-        .get("referer")
-        .and_then(|v| v.to_str().ok())
-        .map(|r| r.contains("saved=1"))
-        .unwrap_or(false)
-    {
+    let message = if q.get("saved").map(|v| v == "1").unwrap_or(false) {
         "Settings saved.".into()
     } else {
         String::new()
     };
-    render_page(h, s, a, csrf, String::new(), message)
+    let error = match q.get("err").map(|s| s.as_str()) {
+        Some("current") => "Current password is incorrect.".into(),
+        Some("pw") => "New password invalid or confirmation mismatch (min 8 chars).".into(),
+        _ => String::new(),
+    };
+    render_page(h, s, a, csrf, error, message)
 }
 
 #[derive(Deserialize)]
@@ -152,7 +156,9 @@ pub struct FormData {
     pub email: String,
     pub public_name: String,
     pub site_name: String,
+    pub current_password: Option<String>,
     pub new_password: Option<String>,
+    pub new_password_confirm: Option<String>,
     pub time_format: String,
     pub timezone: String,
     pub smtp_host: String,
@@ -190,16 +196,40 @@ pub async fn save(
     {
         let _ = sqlx::query("UPDATE author SET username=?1, email=?2, public_name=?3, site_name=?4, updated_at=?5 WHERE id=(SELECT id FROM author LIMIT 1)")
             .bind(username).bind(email).bind(public_name).bind(site_name).bind(&now).execute(&state.db).await;
-        if let Some(pw) = form
+        let new_pw = form
             .new_password
             .as_ref()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            if pw.len() >= 8 {
-                if let Ok(hash) = crate::auth::hash_password(&pw) {
-                    let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=(SELECT id FROM author LIMIT 1)").bind(hash).bind(&now).execute(&state.db).await;
-                }
+            .filter(|s| !s.is_empty());
+        let confirm_pw = form
+            .new_password_confirm
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let current_pw = form
+            .current_password
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        if let Some(pw) = new_pw {
+            if pw.len() < 8 || pw != confirm_pw {
+                return Redirect::to("/author/settings?err=pw").into_response();
+            }
+            let row = sqlx::query("SELECT password_hash FROM author LIMIT 1")
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
+            let Some(row) = row else {
+                return Redirect::to("/author/settings?err=pw").into_response();
+            };
+            use sqlx::Row;
+            let hash_existing: String = row.get("password_hash");
+            if !crate::auth::verify_password(&current_pw, &hash_existing) {
+                return Redirect::to("/author/settings?err=current").into_response();
+            }
+            if let Ok(hash) = crate::auth::hash_password(&pw) {
+                let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=(SELECT id FROM author LIMIT 1)").bind(hash).bind(&now).execute(&state.db).await;
             }
         }
     }

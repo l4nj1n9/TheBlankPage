@@ -9,8 +9,9 @@
 {% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
 </section>
 <section class="status-grid">
+  {% if status == "active" || status == "completed" %}
   <article class="status-card">
-    <h2>Replay / Live</h2>
+    <h2>{% if status == "active" %}Live{% else %}Replay{% endif %}</h2>
     {% if status == "active" %}
     <p><a href="/replay?log_id={{ log_id }}">Join live</a></p>
     <p class="muted">Share: /replay?log_id={{ log_id }}</p>
@@ -19,10 +20,13 @@
     <p class="muted">Share: /replay?log_id={{ log_id }}&amp;t_ms=0</p>
     {% endif %}
   </article>
+  {% endif %}
+  {% if status == "completed" %}
   <article class="status-card">
     <h2>Final text</h2>
     <p><a href="/performances/{{ performance_id }}/text">Read final text</a></p>
   </article>
+  {% endif %}
   <article class="status-card">
     <h2>Details</h2>
     <p class="muted">Target: {{ target }}</p>

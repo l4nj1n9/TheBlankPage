@@ -141,6 +141,7 @@ pub async fn setup_page(State(state): State<AppState>, headers: HeaderMap) -> Re
 pub struct SetupForm {
     pub username: String,
     pub password: String,
+    pub password_confirm: String,
     pub email: String,
     pub public_name: String,
     pub site_name: String,
@@ -176,7 +177,11 @@ pub async fn setup_post(
     } else {
         form.site_name.trim()
     };
-    if username.is_empty() || form.password.len() < 8 || email.is_empty() || public_name.is_empty()
+    if username.is_empty()
+        || form.password.len() < 8
+        || form.password != form.password_confirm
+        || email.is_empty()
+        || public_name.is_empty()
     {
         let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
         let mut h = HeaderMap::new();
@@ -189,7 +194,7 @@ pub async fn setup_post(
             Html(
                 SetupTemplate {
                     title: "Setup",
-                    error: "All fields required; password min 8 chars".into(),
+                    error: "All fields required; password min 8 chars; passwords must match".into(),
                     csrf_token: csrf,
                 }
                 .render()

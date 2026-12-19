@@ -22,9 +22,13 @@
 
     <div class="field-row">
       <div class="field">
-        <label for="planned_start_at">Planned start (optional)</label>
-        <input id="planned_start_at" type="datetime-local" name="planned_start_at" />
-        <p class="help">Local date/time (YYYY-MM-DD HH:mm). If set, the performance is created as upcoming/scheduled. If empty, it is created as a draft.</p>
+        <label for="planned_start_date">Planned start (optional)</label>
+        <div style="display:flex; gap:.5rem; align-items:center; flex-wrap:wrap;">
+          <input id="planned_start_date" type="date" name="planned_start_date" />
+          <input id="planned_start_time" type="time" name="planned_start_time" />
+          <button type="button" class="btn-secondary" id="planned-start-ok">OK</button>
+        </div>
+        <p class="help">If time is set without a date, today's date is used. If set, the performance is created as upcoming/scheduled. If empty, it is created as a draft.</p>
       </div>
       <div class="field">
         <label for="planned_duration_minutes">Duration (minutes, optional)</label>
@@ -60,9 +64,27 @@
 
     <div class="form-actions">
       <button type="submit" class="btn-primary">Create performance</button>
-      <button type="submit" name="start_now" value="1" class="btn-secondary">Start now</button>
-      <a class="muted" href="/author">Cancel</a>
+      <a class="muted" href="/author/performances/upcoming">Cancel</a>
     </div>
   </form>
 </section>
+<script>
+(() => {
+  const dateEl = document.getElementById('planned_start_date');
+  const timeEl = document.getElementById('planned_start_time');
+  const ok = document.getElementById('planned-start-ok');
+  if (!ok || !dateEl || !timeEl) return;
+  ok.addEventListener('click', () => {
+    if (timeEl.value && !dateEl.value) {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      dateEl.value = `${yyyy}-${mm}-${dd}`;
+    }
+    ok.textContent = 'OK ✓';
+    setTimeout(() => { ok.textContent = 'OK'; }, 1200);
+  });
+})();
+</script>
 {% endblock %}
