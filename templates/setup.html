@@ -19,8 +19,8 @@
     <div class="field"><label for="site_name">Site name *</label><input id="site_name" name="site_name" type="text" value="The Blank Page" required /></div>
 
     <h2>Display</h2>
-    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="YYYY-MM-DD HH:mm" /></div>
-    <div class="field"><label for="timezone">Timezone (IANA)</label><input id="timezone" name="timezone" type="text" value="" /></div>
+    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="YYYY-MM-DD HH:mm" required /></div>
+    <div class="field"><label for="timezone">Timezone (IANA)</label><input id="timezone" name="timezone" type="text" value="" required /></div>
 
     <h2>SMTP</h2>
     <p class="muted">Leave host empty to disable sending.</p>
@@ -45,6 +45,19 @@
   const tz = document.getElementById('timezone');
   if (tz && !tz.value) {
     try { tz.value = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { tz.value = 'UTC'; }
+  }
+  const form = document.getElementById('setup-form');
+  const pw = document.getElementById('password');
+  const pw2 = document.getElementById('password_confirm');
+  function checkPwMatch() {
+    if (!pw || !pw2) return;
+    if (pw2.value && pw.value !== pw2.value) pw2.setCustomValidity('Passwords do not match');
+    else pw2.setCustomValidity('');
+  }
+  if (pw && pw2) {
+    pw.addEventListener('input', checkPwMatch);
+    pw2.addEventListener('input', checkPwMatch);
+    if (form) form.addEventListener('submit', (e) => { checkPwMatch(); if (!form.checkValidity()) { e.preventDefault(); form.reportValidity(); } });
   }
   const btn = document.getElementById('test-smtp-btn');
   const status = document.getElementById('smtp-test-status');

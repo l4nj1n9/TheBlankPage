@@ -18,8 +18,8 @@
     <div class="field"><label for="new_password_confirm">Confirm new password</label><input id="new_password_confirm" name="new_password_confirm" type="password" autocomplete="new-password" minlength="8" /></div>
 
     <h2>Display</h2>
-    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" /></div>
-    <div class="field"><label for="timezone">Timezone (IANA, e.g. Europe/Paris)</label><input id="timezone" name="timezone" type="text" value="{{ timezone }}" /></div>
+    <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" required /></div>
+    <div class="field"><label for="timezone">Timezone (IANA, e.g. Europe/Paris)</label><input id="timezone" name="timezone" type="text" value="{{ timezone }}" required /></div>
 
     <h2>SMTP</h2>
     <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" value="{{ smtp_host }}" /></div>
@@ -47,6 +47,22 @@
   if (tz && (!tz.value || tz.value === 'UTC')) {
     try { tz.value = Intl.DateTimeFormat().resolvedOptions().timeZone || tz.value || 'UTC'; } catch {}
   }
+  const form = document.getElementById('settings-form');
+  const currentPw = document.getElementById('current_password');
+  const newPw = document.getElementById('new_password');
+  const newPw2 = document.getElementById('new_password_confirm');
+  function validatePw() {
+    if (!newPw || !newPw2 || !currentPw) return;
+    const changing = !!newPw.value || !!newPw2.value;
+    if (newPw2.value && newPw.value !== newPw2.value) newPw2.setCustomValidity('Passwords do not match');
+    else newPw2.setCustomValidity('');
+    if (changing && !currentPw.value) currentPw.setCustomValidity('Current password required to change password');
+    else currentPw.setCustomValidity('');
+    if (changing && !newPw.value) newPw.setCustomValidity('New password required');
+    else newPw.setCustomValidity('');
+  }
+  [currentPw, newPw, newPw2].forEach((el) => { if (el) el.addEventListener('input', validatePw); });
+  if (form) form.addEventListener('submit', (e) => { validatePw(); if (!form.checkValidity()) { e.preventDefault(); form.reportValidity(); } });
   const btn = document.getElementById('test-smtp-btn');
   const status = document.getElementById('smtp-test-status');
   if (!btn) return;
