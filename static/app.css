@@ -173,3 +173,9 @@ h1 {
 .field select,
 .field textarea { width:100%; box-sizing:border-box; padding:.6rem .7rem; border:1px solid var(--line); background:#fff; font:inherit; color:var(--ink); }
 .form-actions { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; margin-top:1rem; }
+/* simple switch */
+label.switch { display:inline-flex; align-items:center; gap:.6rem; cursor:pointer; }
+label.switch input { width:2.2rem; height:1.2rem; appearance:none; -webkit-appearance:none; background:#ccc; border-radius:999px; position:relative; outline:none; border:1px solid #b8b1a6; cursor:pointer; }
+label.switch input::after { content:""; position:absolute; top:1px; left:1px; width:.95rem; height:.95rem; background:#fff; border-radius:50%; transition:transform .15s ease; }
+label.switch input:checked { background:#1f4a3a; border-color:#1f4a3a; }
+label.switch input:checked::after { transform:translateX(1rem); }

@@ -13,6 +13,7 @@ struct LoginTemplate {
     title: &'static str,
     error: String,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 #[derive(Template)]
@@ -21,6 +22,7 @@ struct SetupTemplate {
     title: &'static str,
     error: String,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -42,6 +44,7 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
                 title: "Login",
                 error: String::new(),
                 csrf_token: csrf,
+                show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
             .render()
             .unwrap_or_default(),
@@ -99,6 +102,7 @@ pub async fn login_post(
                         title: "Login",
                         error: "Invalid credentials".into(),
                         csrf_token: csrf,
+                        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
                     }
                     .render()
                     .unwrap_or_default(),
@@ -129,6 +133,7 @@ pub async fn setup_page(State(state): State<AppState>, headers: HeaderMap) -> Re
                 title: "Setup",
                 error: String::new(),
                 csrf_token: csrf,
+                show_repo_link: true,
             }
             .render()
             .unwrap_or_default(),
@@ -154,6 +159,7 @@ pub struct SetupForm {
     pub smtp_tls: Option<String>,
     pub time_format: Option<String>,
     pub timezone: Option<String>,
+    pub show_repo_link: Option<String>,
 }
 
 pub async fn setup_post(
@@ -211,6 +217,7 @@ pub async fn setup_post(
                     title: "Setup",
                     error,
                     csrf_token: csrf,
+                    show_repo_link: true,
                 }
                 .render()
                 .unwrap_or_default(),
@@ -244,11 +251,19 @@ pub async fn setup_post(
         .unwrap_or_else(|| "YYYY-MM-DD HH:mm".into());
     let timezone = form.timezone.unwrap_or_else(|| "UTC".into());
     let tz = timezone.trim().to_string();
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2 WHERE id=1")
-        .bind(time_format.trim())
-        .bind(&tz)
-        .execute(&state.db)
-        .await;
+    let show_repo_link: i64 = if form.show_repo_link.as_deref() == Some("true") {
+        1
+    } else {
+        0
+    };
+    let _ = sqlx::query(
+        "UPDATE site_settings SET time_format=?1, timezone=?2, show_repo_link=?3 WHERE id=1",
+    )
+    .bind(time_format.trim())
+    .bind(&tz)
+    .bind(show_repo_link)
+    .execute(&state.db)
+    .await;
     let _ = crate::push::ensure_vapid(&state.db).await;
     match auth::verify_login(&state.db, username, &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
@@ -301,6 +316,7 @@ struct ForgotTemplate {
     error: String,
     message: String,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 #[derive(Template)]
@@ -310,6 +326,7 @@ struct ResetTemplate {
     error: String,
     token: String,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 #[derive(Deserialize)]
@@ -331,6 +348,7 @@ pub async fn forgot_password_page(State(state): State<AppState>, headers: Header
         header::SET_COOKIE,
         auth::csrf_cookie(&csrf).parse().unwrap(),
     );
+    let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     (
         h,
         Html(
@@ -339,6 +357,7 @@ pub async fn forgot_password_page(State(state): State<AppState>, headers: Header
                 error: String::new(),
                 message: String::new(),
                 csrf_token: csrf,
+                show_repo_link,
             }
             .render()
             .unwrap_or_default(),
@@ -411,6 +430,7 @@ pub async fn forgot_password_post(
                 error: String::new(),
                 message: msg,
                 csrf_token: csrf,
+                show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
             .render()
             .unwrap_or_default(),
@@ -420,7 +440,7 @@ pub async fn forgot_password_post(
 }
 
 pub async fn reset_password_page(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
@@ -431,6 +451,7 @@ pub async fn reset_password_page(
         header::SET_COOKIE,
         auth::csrf_cookie(&csrf).parse().unwrap(),
     );
+    let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     (
         h,
         Html(
@@ -439,6 +460,7 @@ pub async fn reset_password_page(
                 error: String::new(),
                 token,
                 csrf_token: csrf,
+                show_repo_link,
             }
             .render()
             .unwrap_or_default(),
@@ -461,6 +483,7 @@ pub async fn reset_password_post(
         header::SET_COOKIE,
         auth::csrf_cookie(&csrf).parse().unwrap(),
     );
+    let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     if form.password.len() < 8 {
         return (
             h,
@@ -470,6 +493,7 @@ pub async fn reset_password_post(
                     error: "Password min 8 chars".into(),
                     token: form.token,
                     csrf_token: csrf,
+                    show_repo_link,
                 }
                 .render()
                 .unwrap_or_default(),
@@ -494,6 +518,7 @@ pub async fn reset_password_post(
                     error: "Invalid or expired token".into(),
                     token: form.token,
                     csrf_token: csrf,
+                    show_repo_link,
                 }
                 .render()
                 .unwrap_or_default(),
@@ -522,6 +547,7 @@ pub async fn reset_password_post(
                     error: "Invalid or expired token".into(),
                     token: form.token,
                     csrf_token: csrf,
+                    show_repo_link,
                 }
                 .render()
                 .unwrap_or_default(),

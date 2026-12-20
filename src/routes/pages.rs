@@ -17,6 +17,7 @@ struct HomeTemplate {
     next_when: String,
     recent: Vec<RecentItem>,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 pub struct RecentItem {
@@ -69,6 +70,7 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
             })
             .collect(),
         csrf_token: csrf.clone(),
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     match template.render() {
         Ok(html) => {
@@ -88,13 +90,19 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
 
 #[derive(Template)]
 #[template(path = "author.html")]
-struct AuthorTemplate;
+struct AuthorTemplate {
+    title: &'static str,
+    show_repo_link: bool,
+}
 
 pub async fn author(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
-    let template = AuthorTemplate;
+    let template = AuthorTemplate {
+        title: "Author",
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+    };
     match template.render() {
         Ok(html) => Html(html).into_response(),
         Err(err) => {
@@ -115,6 +123,7 @@ struct AuthorDashboardTemplate {
     total_count: i64,
     scheduled_count: i64,
     completed_count: i64,
+    show_repo_link: bool,
 }
 
 pub async fn author_dashboard(
@@ -158,6 +167,7 @@ pub async fn author_dashboard(
         total_count,
         scheduled_count,
         completed_count,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     match tpl.render() {
         Ok(html) => (h, Html(html)).into_response(),

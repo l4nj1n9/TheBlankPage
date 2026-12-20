@@ -1,0 +1,1 @@
+ALTER TABLE site_settings ADD COLUMN show_repo_link INTEGER NOT NULL DEFAULT 1;

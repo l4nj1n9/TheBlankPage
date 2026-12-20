@@ -14,6 +14,7 @@ use serde::Deserialize;
 struct NewPerformanceTemplate {
     title: &'static str,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 pub async fn new_performance_page(
@@ -36,6 +37,7 @@ pub async fn new_performance_page(
             NewPerformanceTemplate {
                 title: "New performance",
                 csrf_token: csrf,
+                show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),
@@ -512,6 +514,7 @@ pub struct PerformanceListItem {
 struct PerformancesTemplate {
     title: &'static str,
     performances: Vec<PerformanceListItem>,
+    show_repo_link: bool,
 }
 
 pub async fn performances_page(State(state): State<AppState>) -> Response {
@@ -539,6 +542,7 @@ pub async fn performances_page(State(state): State<AppState>) -> Response {
         PerformancesTemplate {
             title: "Performances",
             performances: items,
+            show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         }
         .render()
         .unwrap_or_else(|_| "template error".into()),
@@ -551,6 +555,7 @@ pub async fn performances_page(State(state): State<AppState>) -> Response {
 struct AuthorPerformancesTemplate {
     title: &'static str,
     performances: Vec<PerformanceListItem>,
+    show_repo_link: bool,
 }
 
 pub async fn author_performances_page(
@@ -583,6 +588,7 @@ pub async fn author_performances_page(
         AuthorPerformancesTemplate {
             title: "Author performances",
             performances: items,
+            show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         }
         .render()
         .unwrap_or_else(|_| "template error".into()),
@@ -608,6 +614,7 @@ struct PerformanceTemplate {
     duration: String,
     event_count: String,
     cancel_message: String,
+    show_repo_link: bool,
 }
 
 pub async fn performance_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -695,6 +702,7 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         duration,
         event_count: event_count.to_string(),
         cancel_message: perf.cancel_message.unwrap_or_default(),
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
@@ -707,6 +715,7 @@ struct PerformanceTextTemplate {
     performance_title: String,
     log_id: String,
     text: String,
+    show_repo_link: bool,
 }
 
 pub async fn performance_text_page(
@@ -746,6 +755,7 @@ pub async fn performance_text_page(
         performance_title: perf.title,
         log_id: perf.log_id,
         text,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
 }
@@ -766,6 +776,7 @@ struct AuthorPerfListTemplate {
     page_title: &'static str,
     performances: Vec<AuthorPerfListItem>,
     csrf_token: String,
+    show_repo_link: bool,
 }
 
 fn split_dt(s: &Option<String>) -> (String, String) {
@@ -822,6 +833,7 @@ pub async fn author_upcoming_performances_page(
                 page_title: "Upcoming performances",
                 performances: items,
                 csrf_token: csrf,
+                show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),
@@ -873,6 +885,7 @@ pub async fn author_past_performances_page(
                 page_title: "Past performances",
                 performances: items,
                 csrf_token: csrf,
+                show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),

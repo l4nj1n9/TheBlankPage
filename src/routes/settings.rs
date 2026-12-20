@@ -25,6 +25,7 @@ struct SettingsTemplate {
     smtp_password: String,
     smtp_from: String,
     smtp_tls: String,
+    show_repo_link: bool,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,7 @@ struct SettingsRow {
     smtp_password: String,
     smtp_from: String,
     smtp_tls: String,
+    show_repo_link: bool,
 }
 
 #[derive(Clone)]
@@ -48,7 +50,7 @@ struct AuthorRow {
 }
 
 async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
-    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls FROM site_settings WHERE id=1")
+    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
     Ok(SettingsRow {
@@ -60,7 +62,23 @@ async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
         smtp_password: row.get("smtp_password"),
         smtp_from: row.get("smtp_from"),
         smtp_tls: row.get("smtp_tls"),
+        show_repo_link: row.get::<i64, _>("show_repo_link") != 0,
     })
+}
+
+pub async fn show_repo_link(pool: &sqlx::SqlitePool) -> bool {
+    let row = sqlx::query("SELECT show_repo_link FROM site_settings WHERE id=1")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    match row {
+        Some(r) => {
+            use sqlx::Row;
+            r.get::<i64, _>("show_repo_link") != 0
+        }
+        None => true,
+    }
 }
 
 async fn load_author(pool: &sqlx::SqlitePool) -> Result<AuthorRow, String> {
@@ -105,6 +123,7 @@ fn render_page(
                 smtp_password: s.smtp_password,
                 smtp_from: s.smtp_from,
                 smtp_tls: s.smtp_tls,
+                show_repo_link: s.show_repo_link,
             }
             .render()
             .unwrap_or_default(),
@@ -168,6 +187,7 @@ pub struct FormData {
     pub smtp_password: String,
     pub smtp_from: String,
     pub smtp_tls: String,
+    pub show_repo_link: Option<String>,
 }
 
 pub async fn save(
@@ -194,9 +214,14 @@ pub async fn save(
     if !tz_ok {
         return Redirect::to("/author/settings?err=tz").into_response();
     }
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9 WHERE id=1")
+    let show_repo_link: i64 = if form.show_repo_link.as_deref() == Some("true") {
+        1
+    } else {
+        0
+    };
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10 WHERE id=1")
         .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now)
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link)
         .execute(&state.db).await;
     // update author
     let username = form.username.trim();
