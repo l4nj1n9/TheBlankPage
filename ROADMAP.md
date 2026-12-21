@@ -1,11 +1,12 @@
 # Roadmap / Handoff
 
-> Last updated: 2026-12-18
-> Status: **prototype being realigned** to the canonical spec package.
+> Last updated: 2026-12-21
+> Status: **realigning to the new editorial model spec** (Work/Text/Revision/Performance).
 
 ## 1. Source of truth
 
-- Canonical spec: [`specification/`](specification/README.md) (read in order: SPECIFICATION, USER_FLOWS, AUTHORING_AND_REPLAY, ARCHITECTURE, DATA_MODEL, IMPLEMENTATION_PLAN).
+- **New editorial model (active):** [`specification/EDITORIAL_MODEL_AND_LIFECYCLE.md`](specification/EDITORIAL_MODEL_AND_LIFECYCLE.md) — defines Work/Text/Revision/Performance, visibility inheritance, revision lifecycle, trash/restoration.
+- `specification/v1/` contains the previous spec package (kept as technical reference where not contradicted: event log, replay, WS, architecture, stack).
 - `SPECIFICATION.md` (repo root) is an early draft kept for historical reference and is **superseded**.
 - This file is the handoff/status document; keep it updated with every significant change.
 
@@ -20,13 +21,10 @@ Working prototype pieces (not yet spec-aligned):
 
 Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
-## 3. Realignment decision (2026-12-18)
+## 3. Realignment decisions
 
-- **Do not restart.** Keep the prototype foundation and realign it to `specification/`.
-- **DB dev may be reset/squashed** (no production data).
-- **Rename session -> performance** in code/routes/model.
-- **Include minimal auth/author guard in A1** (spec requires protected author surface).
-- **Event contract evolves to v2** (dev logs may be discarded).
+- **2026-12-18:** keep prototype foundation; rename session->performance; DB dev reset allowed; minimal auth in A1; event contract v2.
+- **2026-12-20:** new editorial model adopted (`EDITORIAL_MODEL_AND_LIFECYCLE.md`). Domain shifts from performance-centric to **Work / Text / Revision / Performance(session)**. Existing performance UI remains as legacy surface while new model is introduced underneath.
 
 ## 4. Alignment milestones
 
@@ -41,12 +39,22 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and author POST actions. Password reset by email (SMTP-configured), basic in-memory login rate limit, and `COOKIE_SECURE` env flag added. **Missing (spec):** stronger rate limiting/storage, first-run setup lock hardening, broader security audit.
 - [x] Tests (A1 baseline): transitions/idempotency, auth/CSRF/token-validation, and route-level guard tests (unauth redirect + CSRF 403). WS author gate is covered by token-validation logic; full WS integration harness and deterministic replay harness remain.
 
-### Then follow `specification/IMPLEMENTATION_PLAN.md` milestones
-- M1/M2: editor+event engine fidelity (undo/redo/paste capture, cursor/selection mapping tests, IME documented out of scope). (partial: paste emits `text_paste`; undo/redo emit marker events via keydown heuristic; actual text effects still emitted as diffs)
-- M3: live performance vertical slice (durable ack UX, degraded connection, reconnect recovery). (partial: reconnect + pending-ack queue, offline/pending status text; replay JS bootstraps from latest snapshot when available)
-- M4: replay/final text/public pages. (public page has basic countdown for scheduled performances)
-- M5: scheduling/dashboard/cancel/trash/stats. (basic cancel + trash/restore actions added; dashboard shows basic counts; stats still minimal)
-- M6: RSS/ICS/mailing/push/email. (basic RSS/ICS + email subscription with double opt-in + unsubscribe; SMTP configured at setup; basic notification emails on scheduled publish/cancel; VAPID keys generated/stored at setup, SW (`static/sw.js`) + browser subscribe flow, push send on same events; no retry queue/templates; VAPID keygen currently uses Node)
+### New editorial model milestones (active)
+
+- [x] **E0 (docs):** new spec accepted as active editorial model; old specs moved to `specification/v1/`.
+- [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
+- [ ] **E2:** link performance lifecycle to a text (required text_id in UI/flow), create revision on performance end when content changed.
+- [ ] **E3:** author editing outside performance (manual revision creation), revision list/view, per-revision visibility controls.
+- [ ] **E4:** hierarchical visibility enforcement in public pages/feeds (effective visibility), preserve descendant preferences.
+- [ ] **E5:** trash/restore semantics per spec (independent descendant deletion state, permanent purge).
+- [ ] **E6:** author/public UI realigned to Work/Text/Revision/Performance navigation.
+
+### Legacy milestones (v1, keep as technical reference)
+- M1/M2: editor+event engine fidelity (partial).
+- M3: live performance vertical slice (partial).
+- M4: replay/final text/public pages (partial).
+- M5: scheduling/dashboard/cancel/trash/stats (partial).
+- M6: RSS/ICS/mailing/push/email (partial).
 - M7: hardening/release.
 
 ## 5. Known limitations / debt (current prototype)

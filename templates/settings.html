@@ -24,6 +24,16 @@
       <label class="switch"><input type="checkbox" name="show_repo_link" value="true" {% if show_repo_link %}checked{% endif %} /> <span>Show project source link in footer</span></label>
     </div>
 
+    <h2>Editorial</h2>
+    <div class="field">
+      <label for="new_revision_default_visibility">Default visibility for new revisions</label>
+      <select id="new_revision_default_visibility" name="new_revision_default_visibility">
+        <option value="inherit_text" {% if new_revision_default_visibility == "inherit_text" %}selected{% endif %}>Inherit text visibility</option>
+        <option value="private" {% if new_revision_default_visibility == "private" %}selected{% endif %}>Private by default</option>
+      </select>
+      <p class="help">Applies only to newly created revisions. Does not change existing revisions.</p>
+    </div>
+
     <h2>SMTP</h2>
     <div class="field"><label for="smtp_host">SMTP host</label><input id="smtp_host" name="smtp_host" type="text" value="{{ smtp_host }}" /></div>
     <div class="field"><label for="smtp_port">SMTP port</label><input id="smtp_port" name="smtp_port" type="number" value="{{ smtp_port }}" /></div>

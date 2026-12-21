@@ -26,6 +26,7 @@ struct SettingsTemplate {
     smtp_from: String,
     smtp_tls: String,
     show_repo_link: bool,
+    new_revision_default_visibility: String,
 }
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ struct SettingsRow {
     smtp_from: String,
     smtp_tls: String,
     show_repo_link: bool,
+    new_revision_default_visibility: String,
 }
 
 #[derive(Clone)]
@@ -50,7 +52,7 @@ struct AuthorRow {
 }
 
 async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
-    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link FROM site_settings WHERE id=1")
+    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
     Ok(SettingsRow {
@@ -63,6 +65,7 @@ async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
         smtp_from: row.get("smtp_from"),
         smtp_tls: row.get("smtp_tls"),
         show_repo_link: row.get::<i64, _>("show_repo_link") != 0,
+        new_revision_default_visibility: row.get("new_revision_default_visibility"),
     })
 }
 
@@ -124,6 +127,7 @@ fn render_page(
                 smtp_from: s.smtp_from,
                 smtp_tls: s.smtp_tls,
                 show_repo_link: s.show_repo_link,
+                new_revision_default_visibility: s.new_revision_default_visibility,
             }
             .render()
             .unwrap_or_default(),
@@ -188,6 +192,7 @@ pub struct FormData {
     pub smtp_from: String,
     pub smtp_tls: String,
     pub show_repo_link: Option<String>,
+    pub new_revision_default_visibility: Option<String>,
 }
 
 pub async fn save(

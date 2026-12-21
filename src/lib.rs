@@ -1,6 +1,8 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod editorial;
+pub mod editorial_store;
 pub mod events;
 pub mod live;
 pub mod mail;
