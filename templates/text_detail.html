@@ -81,6 +81,15 @@
 </section>
 
 <section class="form-card">
+  <h2>Move text</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/move" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="new_work_id">Target work ID</label><input id="new_work_id" name="new_work_id" type="text" required /></div>
+    <div class="form-actions"><button type="submit" class="btn-secondary">Move text</button></div>
+  </form>
+</section>
+
+<section class="form-card">
   <h2>Danger zone</h2>
   <form method="post" action="/author/texts/{{ text_id }}/trash">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

@@ -37,4 +37,11 @@
   </table>
   {% endif %}
 </section>
+<section class="form-card">
+  <h2>Trash</h2>
+  <form method="post" action="/author/trash/empty">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Empty trash permanently</button>
+  </form>
+</section>
 {% endblock %}
