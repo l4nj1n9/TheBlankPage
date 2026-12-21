@@ -43,7 +43,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
 - [x] **E0 (docs):** new spec accepted as active editorial model; old specs moved to `specification/v1/`.
 - [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
-- [ ] **E2:** link performance lifecycle to a text (required text_id in UI/flow), create revision on performance end when content changed.
+- [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored); ending a performance creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** explicit text picker UI, edit-outside-performance flow, revision UI.
 - [ ] **E3:** author editing outside performance (manual revision creation), revision list/view, per-revision visibility controls.
 - [ ] **E4:** hierarchical visibility enforcement in public pages/feeds (effective visibility), preserve descendant preferences.
 - [ ] **E5:** trash/restore semantics per spec (independent descendant deletion state, permanent purge).

@@ -53,6 +53,7 @@ fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, Perfo
         replay_public: row.get::<i64, _>("replay_public") != 0,
         show_spectator_count: row.get::<i64, _>("show_spectator_count") != 0,
         log_id: row.get("log_id"),
+        text_id: row.try_get::<Option<String>, _>("text_id").unwrap_or(None),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
         trashed_at: row.get("trashed_at"),
@@ -125,8 +126,8 @@ pub async fn create_performance(
             id,title,description,status,planned_start_at,planned_duration_seconds,
             target_kind,target_value,published,start_at_time,end_at_scheduled_time,
             cancel_message,actual_started_at,actual_ended_at,final_text,final_text_published,
-            replay_public,show_spectator_count,log_id,created_at,updated_at,trashed_at,state_before_trash,visibility
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,NULL,NULL,NULL,0,0,?12,?13,?14,?14,NULL,NULL,?15)"
+            replay_public,show_spectator_count,log_id,created_at,updated_at,trashed_at,state_before_trash,visibility,text_id
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,NULL,NULL,NULL,0,0,?12,?13,?14,?14,NULL,NULL,?15,?16)"
     )
     .bind(&id)
     .bind(&title)
@@ -143,6 +144,7 @@ pub async fn create_performance(
     .bind(&log_id)
     .bind(&now)
     .bind(visibility.as_str())
+    .bind(&input.text_id)
     .execute(pool)
     .await?;
 
@@ -299,6 +301,38 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
     let _ = crate::events::store::append_event(pool, &perf.log_id, &end_event).await;
 
     let final_text = compute_final_text(pool, &perf.log_id).await?;
+
+    // If performance is linked to a text, create a revision only when content changed.
+    if let Some(text_id) = perf.text_id.as_deref() {
+        let current = crate::editorial_store::get_text(pool, text_id)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+        let changed = match current.and_then(|t| t.current_revision_id) {
+            Some(rev_id) => {
+                let rev = crate::editorial_store::get_revision(pool, &rev_id)
+                    .await
+                    .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+                match rev {
+                    Some(r) => r.content_text != final_text,
+                    None => true,
+                }
+            }
+            None => true,
+        };
+        if changed {
+            crate::editorial_store::create_revision(
+                pool,
+                text_id,
+                &final_text,
+                crate::editorial::RevisionSource::Performance,
+                Some(&perf.id),
+                None,
+            )
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+        }
+    }
+
     let now = now_rfc3339();
     let res = sqlx::query(
         "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'",
@@ -576,6 +610,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: Some(false),
+                text_id: None,
             },
         )
         .await
@@ -604,6 +639,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_performance_creates_revision_for_linked_text() {
+        let pool = test_pool().await;
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(&pool, None, "Perf text", "", crate::editorial::Visibility::Public).await.unwrap();
+        let _ = work;
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Perf".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let started = start_performance(&pool, &p.id).await.unwrap();
+        let _ended = end_performance(&pool, &started.id).await.unwrap();
+        let revs = crate::editorial_store::list_revisions_for_text(&pool, &text.id, false).await.unwrap();
+        assert_eq!(revs.len(), 1);
+        assert_eq!(revs[0].source.as_str(), "performance");
+        assert_eq!(revs[0].performance_id.as_deref(), Some(p.id.as_str()));
+        assert!(revs[0].is_current);
+    }
+
+    #[tokio::test]
     async fn cancel_scheduled_performance() {
         let pool = test_pool().await;
         let p = create_performance(
@@ -621,6 +690,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: Some(true),
+                text_id: None,
             },
         )
         .await
@@ -653,6 +723,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: Some(false),
+                text_id: None,
             },
         )
         .await
@@ -682,6 +753,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: Some(false),
+                text_id: None,
             },
         )
         .await
@@ -730,6 +802,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: None,
+                text_id: None,
             },
         )
         .await
@@ -749,6 +822,7 @@ mod tests {
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
                 scheduled: None,
+                text_id: None,
             },
         )
         .await

@@ -108,6 +108,7 @@ pub struct Performance {
     pub replay_public: bool,
     pub show_spectator_count: bool,
     pub log_id: String,
+    pub text_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub trashed_at: Option<String>,
@@ -128,6 +129,7 @@ pub struct CreatePerformanceInput {
     pub end_at_scheduled_time: Option<bool>,
     pub show_spectator_count: Option<bool>,
     pub scheduled: Option<bool>,
+    pub text_id: Option<String>,
 }
 
 #[derive(Debug)]

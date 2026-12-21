@@ -137,11 +137,29 @@ pub async fn create_performance(
     let scheduled = if start_now {
         false
     } else {
-        form.scheduled.as_deref() == Some("true")
+        planned_start_at.is_some()
+    };
+    let perf_visibility = match form.visibility.as_deref() {
+        Some("public") => crate::editorial::Visibility::Public,
+        _ => crate::editorial::Visibility::Private,
+    };
+    let description = empty_to_none(form.description);
+    // E2: performance concerns exactly one text. Auto-create work+text for now (no text picker UI yet).
+    let (_work, text) = match crate::editorial_store::create_text_with_auto_work(
+        &state.db,
+        None,
+        form.title.trim(),
+        description.as_deref().unwrap_or(""),
+        perf_visibility,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
     let input = CreatePerformanceInput {
         title: form.title,
-        description: empty_to_none(form.description),
+        description,
         planned_start_at,
         planned_duration_minutes,
         target_kind,
@@ -150,11 +168,9 @@ pub async fn create_performance(
         start_at_time: Some(form.start_at_time.as_deref() == Some("true")),
         show_spectator_count: Some(form.show_spectator_count.as_deref() == Some("true")),
         published: Some(form.published.as_deref() == Some("true")),
-        visibility: Some(match form.visibility.as_deref() {
-            Some("public") => crate::editorial::Visibility::Public,
-            _ => crate::editorial::Visibility::Private,
-        }),
+        visibility: Some(perf_visibility),
         scheduled: Some(scheduled),
+        text_id: Some(text.id),
     };
     match performance_store::create_performance(&state.db, input).await {
         Ok(perf) => {
