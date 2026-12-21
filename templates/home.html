@@ -97,4 +97,17 @@
   });
 })();
 </script>
+
+<section class="form-card" style="margin-top:1.5rem;">
+  <h2>Works</h2>
+  {% if public_works.is_empty() %}
+  <p class="muted">No public works yet.</p>
+  {% else %}
+  <ul>
+    {% for w in public_works %}
+    <li><a href="/works/{{ w.id }}">{{ w.title }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
 {% endblock %}
