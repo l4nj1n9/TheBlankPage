@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Work</p>
+  <h1>{{ work_title }}</h1>
+  <p class="muted">Visibility: {{ work_visibility }}</p>
+</section>
+<section class="form-card">
+  <h2>Work settings</h2>
+  <form method="post" action="/author/works/{{ work_id }}/visibility" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="visibility">Visibility</label>
+      <select id="visibility" name="visibility">
+        <option value="private" {% if work_visibility == "private" %}selected{% endif %}>Private</option>
+        <option value="public" {% if work_visibility == "public" %}selected{% endif %}>Public</option>
+      </select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn-secondary">Update visibility</button></div>
+  </form>
+  <form method="post" action="/author/works/{{ work_id }}/trash" style="margin-top:.75rem;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Move work to trash</button>
+  </form>
+</section>
+<section class="form-card">
+  <h2>Add text</h2>
+  <form method="post" action="/author/works/{{ work_id }}/texts" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="title">Title</label><input id="title" name="title" type="text" required /></div>
+    <div class="field"><label for="description">Description</label><textarea id="description" name="description" rows="3"></textarea></div>
+    <div class="field"><label for="text_visibility">Visibility</label>
+      <select id="text_visibility" name="visibility"><option value="private">Private</option><option value="public">Public</option></select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn-primary">Create text</button></div>
+  </form>
+</section>
+<section class="form-card">
+  <h2>Texts</h2>
+  {% if texts.is_empty() %}
+  <p class="muted">No texts yet.</p>
+  {% else %}
+  <table style="width:100%; border-collapse:collapse;">
+    <thead><tr><th style="text-align:left; padding:.4rem;">Order</th><th style="text-align:left; padding:.4rem;">Title</th><th style="text-align:left; padding:.4rem;">Visibility</th><th style="text-align:left; padding:.4rem;">Actions</th></tr></thead>
+    <tbody>
+      {% for t in texts %}
+      <tr>
+        <td style="padding:.4rem;">{{ t.sort_order }}</td>
+        <td style="padding:.4rem;">{{ t.title }}</td>
+        <td style="padding:.4rem;">{{ t.visibility }}</td>
+        <td style="padding:.4rem;"><a class="btn-primary" href="/author/texts/{{ t.id }}">Open</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

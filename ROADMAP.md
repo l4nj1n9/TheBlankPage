@@ -44,10 +44,10 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] **E0 (docs):** new spec accepted as active editorial model; old specs moved to `specification/v1/`.
 - [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
 - [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored); ending a performance creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** explicit text picker UI, edit-outside-performance flow, revision UI.
-- [ ] **E3:** author editing outside performance (manual revision creation), revision list/view, per-revision visibility controls.
-- [ ] **E4:** hierarchical visibility enforcement in public pages/feeds (effective visibility), preserve descendant preferences.
-- [ ] **E5:** trash/restore semantics per spec (independent descendant deletion state, permanent purge).
-- [ ] **E6:** author/public UI realigned to Work/Text/Revision/Performance navigation.
+- [x] **E3 (partial):** author can create works/texts, edit text outside performance (manual revision, no event log), list revisions, set text/revision visibility, start performance from text.
+- [x] **E4 (partial):** performance visibility respected in public list/page/feeds (`public` or published). Full hierarchical enforcement for work/text/revision public pages still pending.
+- [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; basic UI actions for trash work/text/revision. Restore/permanent-purge UI and full independent-deletion coverage still pending.
+- [x] **E6 (partial):** author nav includes Works; basic Work/Text/Revision pages added. Public work/text/revision pages still pending.
 
 ### Legacy milestones (v1, keep as technical reference)
 - M1/M2: editor+event engine fidelity (partial).

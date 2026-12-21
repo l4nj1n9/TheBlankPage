@@ -545,7 +545,7 @@ pub async fn performances_page(State(state): State<AppState>) -> Response {
     };
     let items = perfs
         .into_iter()
-        .filter(|p| p.published)
+        .filter(|p| p.published || p.visibility == "public")
         .map(|p| PerformanceListItem {
             id: p.id,
             title: p.title,
@@ -644,7 +644,7 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !perf.published {
+    if !(perf.published || perf.visibility == "public") {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let target = match (perf.target_kind, perf.target_value) {
@@ -748,7 +748,7 @@ pub async fn performance_text_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !perf.published {
+    if !(perf.published || perf.visibility == "public") {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let stored: Option<String> =

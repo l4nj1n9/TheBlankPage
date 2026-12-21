@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Author</p>
+  <h1>Works</h1>
+</section>
+<section class="form-card">
+  <h2>Create work</h2>
+  <form method="post" action="/author/works" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="title">Title</label><input id="title" name="title" type="text" required /></div>
+    <div class="field"><label for="description">Description</label><textarea id="description" name="description" rows="3"></textarea></div>
+    <div class="field"><label for="visibility">Visibility</label>
+      <select id="visibility" name="visibility"><option value="private">Private</option><option value="public">Public</option></select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn-primary">Create work</button></div>
+  </form>
+</section>
+<section class="form-card">
+  <h2>Existing works</h2>
+  {% if works.is_empty() %}
+  <p class="muted">No works yet.</p>
+  {% else %}
+  <table style="width:100%; border-collapse:collapse;">
+    <thead><tr><th style="text-align:left; padding:.4rem;">Title</th><th style="text-align:left; padding:.4rem;">Visibility</th><th style="text-align:left; padding:.4rem;">Updated</th><th style="text-align:left; padding:.4rem;">Actions</th></tr></thead>
+    <tbody>
+      {% for w in works %}
+      <tr>
+        <td style="padding:.4rem;">{{ w.title }}</td>
+        <td style="padding:.4rem;">{{ w.visibility }}</td>
+        <td style="padding:.4rem;">{{ w.updated_at }}</td>
+        <td style="padding:.4rem;"><a class="btn-primary" href="/author/works/{{ w.id }}">Open</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Text</p>
+  <h1>{{ text_title }}</h1>
+  <p class="muted">Visibility: {{ text_visibility }} · <a href="/author/works/{{ work_id }}">Back to work</a></p>
+</section>
+
+<section class="form-card">
+  <h2>Text visibility</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/visibility" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="visibility">Visibility</label>
+      <select id="visibility" name="visibility">
+        <option value="private" {% if text_visibility == "private" %}selected{% endif %}>Private</option>
+        <option value="public" {% if text_visibility == "public" %}selected{% endif %}>Public</option>
+      </select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn-secondary">Update visibility</button></div>
+  </form>
+</section>
+
+<section class="form-card">
+  <h2>Edit (outside performance)</h2>
+  <p class="muted">Saving creates a new revision. No performance event log is recorded.</p>
+  <form method="post" action="/author/texts/{{ text_id }}/revisions" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="content_text">Content</label><textarea id="content_text" name="content_text" rows="16" style="width:100%; font-family:monospace;">{{ current_content }}</textarea></div>
+    <div class="field"><label for="rev_visibility">New revision visibility</label>
+      <select id="rev_visibility" name="visibility">
+        <option value="">Use default setting</option>
+        <option value="private">Private</option>
+        <option value="public">Public</option>
+      </select>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn-primary">Save as new revision</button></div>
+  </form>
+</section>
+
+<section class="form-card">
+  <h2>Performance</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/start-performance">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="visibility" value="private" />
+    <button type="submit" class="btn-primary">Start performance for this text</button>
+  </form>
+</section>
+
+<section class="form-card">
+  <h2>Revisions</h2>
+  {% if revisions.is_empty() %}
+  <p class="muted">No revisions yet.</p>
+  {% else %}
+  <table style="width:100%; border-collapse:collapse;">
+    <thead><tr><th style="text-align:left; padding:.4rem;">Created</th><th style="text-align:left; padding:.4rem;">Source</th><th style="text-align:left; padding:.4rem;">Visibility</th><th style="text-align:left; padding:.4rem;">Current</th><th style="text-align:left; padding:.4rem;">Len</th><th style="text-align:left; padding:.4rem;">Actions</th></tr></thead>
+    <tbody>
+      {% for r in revisions %}
+      <tr>
+        <td style="padding:.4rem;">{{ r.created_at }}</td>
+        <td style="padding:.4rem;">{{ r.source }}</td>
+        <td style="padding:.4rem;">{{ r.visibility }}</td>
+        <td style="padding:.4rem;">{% if r.is_current %}yes{% else %}no{% endif %}</td>
+        <td style="padding:.4rem;">{{ r.content_len }}</td>
+        <td style="padding:.4rem; display:flex; gap:.4rem; flex-wrap:wrap;">
+          <form method="post" action="/author/revisions/{{ r.id }}/visibility" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="visibility" value="{% if r.visibility == "public" %}private{% else %}public{% endif %}" />
+            <button type="submit" class="btn-secondary">Toggle visibility</button>
+          </form>
+          <form method="post" action="/author/revisions/{{ r.id }}/trash" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn-secondary">Trash</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="form-card">
+  <h2>Danger zone</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/trash">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Move text to trash</button>
+  </form>
+</section>
+{% endblock %}

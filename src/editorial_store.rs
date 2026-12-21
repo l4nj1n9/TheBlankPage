@@ -447,3 +447,233 @@ mod tests {
         assert_eq!(text.visibility, Visibility::Public);
     }
 }
+
+pub async fn set_work_visibility(
+    pool: &SqlitePool,
+    id: &str,
+    visibility: Visibility,
+) -> Result<Work, EditorialError> {
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE works SET visibility=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
+    )
+    .bind(visibility.as_str())
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    get_work(pool, id).await?.ok_or(EditorialError::NotFound)
+}
+pub async fn set_text_visibility(
+    pool: &SqlitePool,
+    id: &str,
+    visibility: Visibility,
+) -> Result<Text, EditorialError> {
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE texts SET visibility=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
+    )
+    .bind(visibility.as_str())
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    get_text(pool, id).await?.ok_or(EditorialError::NotFound)
+}
+pub async fn set_revision_visibility(
+    pool: &SqlitePool,
+    id: &str,
+    visibility: Visibility,
+) -> Result<Revision, EditorialError> {
+    let res = sqlx::query("UPDATE revisions SET visibility=?1 WHERE id=?2 AND deleted_at IS NULL")
+        .bind(visibility.as_str())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    get_revision(pool, id)
+        .await?
+        .ok_or(EditorialError::NotFound)
+}
+
+pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query("UPDATE works SET deleted_at=?1, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    // mark texts not already deleted
+    sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=?2, updated_at=?1 WHERE work_id=?3 AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
+    // mark revisions for texts in work (including ones just marked and ones already marked? no - only those not deleted)
+    // We need to mark revisions/performances belonging to those texts that were not already deleted.
+    // For simplicity: mark any revision/performance under texts of this work that is not deleted.
+    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE performances SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn restore_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query("UPDATE works SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NOT NULL AND deleted_by_parent_id IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    // restore descendants deleted by this work only
+    sqlx::query("UPDATE texts SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE work_id=?2 AND deleted_by_parent_id=?2").bind(&now).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE performances SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn trash_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let now = now_rfc3339();
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE performances SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn restore_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let now = now_rfc3339();
+    let text = get_text(pool, id).await?.ok_or(EditorialError::NotFound)?;
+    // cannot restore if parent work is deleted
+    let work = get_work(pool, &text.work_id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if work.deleted_at.is_some() {
+        return Err(EditorialError::Conflict("parent work is deleted".into()));
+    }
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query("UPDATE texts SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NOT NULL AND deleted_by_parent_id IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE performances SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn trash_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let now = now_rfc3339();
+    let rev = get_revision(pool, id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if rev.deleted_at.is_some() {
+        return Err(EditorialError::NotFound);
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=NULL, is_current=0 WHERE id=?2",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    // if it was current, promote latest non-deleted revision
+    let next: Option<String> = sqlx::query_scalar("SELECT id FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1").bind(&rev.text_id).fetch_optional(&mut *tx).await?;
+    if let Some(next_id) = next.as_deref() {
+        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
+            .bind(next_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE texts SET current_revision_id=?1, updated_at=?2 WHERE id=?3")
+            .bind(next_id)
+            .bind(&now)
+            .bind(&rev.text_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE texts SET current_revision_id=NULL, updated_at=?1 WHERE id=?2")
+            .bind(&now)
+            .bind(&rev.text_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let rev = get_revision(pool, id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    let text = get_text(pool, &rev.text_id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if text.deleted_at.is_some() {
+        return Err(EditorialError::Conflict("parent text is deleted".into()));
+    }
+    if rev.deleted_at.is_none() || rev.deleted_by_parent_id.is_some() {
+        return Err(EditorialError::Conflict(
+            "revision was deleted by parent or not deleted".into(),
+        ));
+    }
+    let now = now_rfc3339();
+    sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE id=?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    // do not auto-make current; author can choose. But if no current exists, make it current.
+    let has_current: Option<String> =
+        sqlx::query_scalar("SELECT current_revision_id FROM texts WHERE id=?1")
+            .bind(&rev.text_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    if has_current.is_none() {
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE revisions SET is_current=0 WHERE text_id=?1")
+            .bind(&rev.text_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE texts SET current_revision_id=?1, updated_at=?2 WHERE id=?3")
+            .bind(id)
+            .bind(&now)
+            .bind(&rev.text_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
+    let mut tx = pool.begin().await?;
+    // Delete revisions/performances first (they may reference texts/works via parent id strings)
+    sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM performances WHERE deleted_at IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM texts WHERE deleted_at IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM works WHERE deleted_at IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}

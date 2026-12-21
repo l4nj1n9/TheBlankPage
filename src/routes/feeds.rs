@@ -17,7 +17,10 @@ pub async fn rss(State(state): State<AppState>) -> Response {
         .await
         .unwrap_or_default();
     let mut items = String::new();
-    for p in perfs.into_iter().filter(|p| p.published) {
+    for p in perfs
+        .into_iter()
+        .filter(|p| p.published || p.visibility == "public")
+    {
         let title = escape_xml(&p.title);
         let link = format!("/performances/{}", p.id);
         let desc = escape_xml(&p.description);
@@ -47,7 +50,8 @@ pub async fn ics(State(state): State<AppState>) -> Response {
         .unwrap_or_default();
     let mut events = String::new();
     for p in perfs.into_iter().filter(|p| {
-        p.published && (p.status.as_str() == "scheduled" || p.status.as_str() == "cancelled")
+        (p.published || p.visibility == "public")
+            && (p.status.as_str() == "scheduled" || p.status.as_str() == "cancelled")
     }) {
         let uid = escape_xml(&p.id);
         let title = escape_xml(&p.title);

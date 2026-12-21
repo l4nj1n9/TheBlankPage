@@ -641,7 +641,15 @@ mod tests {
     #[tokio::test]
     async fn end_performance_creates_revision_for_linked_text() {
         let pool = test_pool().await;
-        let (work, text) = crate::editorial_store::create_text_with_auto_work(&pool, None, "Perf text", "", crate::editorial::Visibility::Public).await.unwrap();
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "Perf text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
         let _ = work;
         let p = create_performance(
             &pool,
@@ -665,7 +673,9 @@ mod tests {
         .unwrap();
         let started = start_performance(&pool, &p.id).await.unwrap();
         let _ended = end_performance(&pool, &started.id).await.unwrap();
-        let revs = crate::editorial_store::list_revisions_for_text(&pool, &text.id, false).await.unwrap();
+        let revs = crate::editorial_store::list_revisions_for_text(&pool, &text.id, false)
+            .await
+            .unwrap();
         assert_eq!(revs.len(), 1);
         assert_eq!(revs[0].source.as_str(), "performance");
         assert_eq!(revs[0].performance_id.as_deref(), Some(p.id.as_str()));

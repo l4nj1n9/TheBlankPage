@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod editorial;
 pub mod feeds;
 pub mod health;
 pub mod pages;
@@ -41,6 +42,40 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author/settings", get(settings::page).post(settings::save))
         .route("/author/settings/test-smtp", post(settings::test_smtp))
         .route("/api/smtp/test", post(settings::test_smtp_api))
+        .route(
+            "/author/works",
+            get(editorial::works_page).post(editorial::create_work),
+        )
+        .route("/author/works/{id}", get(editorial::work_page))
+        .route("/author/works/{id}/texts", post(editorial::create_text))
+        .route(
+            "/author/works/{id}/visibility",
+            post(editorial::set_work_visibility),
+        )
+        .route("/author/works/{id}/trash", post(editorial::trash_work))
+        .route("/author/works/{id}/restore", post(editorial::restore_work))
+        .route("/author/texts/{id}", get(editorial::text_page))
+        .route(
+            "/author/texts/{id}/revisions",
+            post(editorial::create_manual_revision),
+        )
+        .route(
+            "/author/texts/{id}/visibility",
+            post(editorial::set_text_visibility),
+        )
+        .route("/author/texts/{id}/trash", post(editorial::trash_text))
+        .route(
+            "/author/texts/{id}/start-performance",
+            post(editorial::start_performance_for_text),
+        )
+        .route(
+            "/author/revisions/{id}/visibility",
+            post(editorial::set_revision_visibility),
+        )
+        .route(
+            "/author/revisions/{id}/trash",
+            post(editorial::trash_revision),
+        )
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))
