@@ -76,6 +76,19 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/revisions/{id}/trash",
             post(editorial::trash_revision),
         )
+        .route("/author/texts/{id}/move", post(editorial::move_text))
+        .route(
+            "/author/texts/{id}/restore",
+            post(editorial::restore_text_route),
+        )
+        .route(
+            "/author/revisions/{id}/restore",
+            post(editorial::restore_revision_route),
+        )
+        .route("/author/trash", get(editorial::trash_page))
+        .route("/author/trash/empty", post(editorial::empty_trash))
+        .route("/works/{id}", get(editorial::public_work_page))
+        .route("/texts/{id}", get(editorial::public_text_page))
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))

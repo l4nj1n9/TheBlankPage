@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Work</p>
+  <h1>{{ work_title }}</h1>
+  {% if work_description != "" %}<p class="lede">{{ work_description }}</p>{% endif %}
+</section>
+<section class="form-card">
+  <h2>Texts</h2>
+  {% if texts.is_empty() %}
+  <p class="muted">No public texts available.</p>
+  {% else %}
+  <ul>
+    {% for t in texts %}
+    <li><a href="/texts/{{ t.id }}">{{ t.title }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

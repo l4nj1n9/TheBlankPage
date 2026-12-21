@@ -677,3 +677,74 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     tx.commit().await?;
     Ok(())
 }
+
+pub async fn list_public_works(pool: &SqlitePool) -> Result<Vec<Work>, EditorialError> {
+    let rows = sqlx::query("SELECT * FROM works WHERE deleted_at IS NULL AND visibility='public' ORDER BY updated_at DESC").fetch_all(pool).await?;
+    rows.into_iter().map(row_to_work).collect()
+}
+
+pub async fn list_public_texts_for_work(
+    pool: &SqlitePool,
+    work_id: &str,
+) -> Result<Vec<Text>, EditorialError> {
+    // work must be public for texts to be effectively public
+    let work = get_work(pool, work_id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if work.deleted_at.is_some() || work.visibility != Visibility::Public {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query("SELECT * FROM texts WHERE work_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY sort_order ASC, created_at ASC").bind(work_id).fetch_all(pool).await?;
+    rows.into_iter().map(row_to_text).collect()
+}
+
+pub async fn get_public_text_with_current_revision(
+    pool: &SqlitePool,
+    text_id: &str,
+) -> Result<Option<(Text, Option<Revision>)>, EditorialError> {
+    let Some(text) = get_text(pool, text_id).await? else {
+        return Ok(None);
+    };
+    if text.deleted_at.is_some() {
+        return Ok(None);
+    }
+    let Some(work) = get_work(pool, &text.work_id).await? else {
+        return Ok(None);
+    };
+    if work.deleted_at.is_some()
+        || work.visibility != Visibility::Public
+        || text.visibility != Visibility::Public
+    {
+        return Ok(None);
+    }
+    let rev = match &text.current_revision_id {
+        Some(rid) => get_revision(pool, rid)
+            .await?
+            .filter(|r| r.deleted_at.is_none() && r.visibility == Visibility::Public),
+        None => None,
+    };
+    Ok(Some((text, rev)))
+}
+
+pub async fn list_trashed_works(pool: &SqlitePool) -> Result<Vec<Work>, EditorialError> {
+    let rows =
+        sqlx::query("SELECT * FROM works WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+            .fetch_all(pool)
+            .await?;
+    rows.into_iter().map(row_to_work).collect()
+}
+pub async fn list_trashed_texts(pool: &SqlitePool) -> Result<Vec<Text>, EditorialError> {
+    let rows =
+        sqlx::query("SELECT * FROM texts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+            .fetch_all(pool)
+            .await?;
+    rows.into_iter().map(row_to_text).collect()
+}
+pub async fn list_trashed_revisions(pool: &SqlitePool) -> Result<Vec<Revision>, EditorialError> {
+    let rows = sqlx::query(
+        "SELECT * FROM revisions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_revision).collect()
+}

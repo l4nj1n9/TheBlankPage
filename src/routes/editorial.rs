@@ -607,3 +607,200 @@ pub async fn empty_trash(
         Err(e) => bad(e),
     }
 }
+
+#[derive(Template)]
+#[template(path = "public_work.html")]
+struct PublicWorkTemplate {
+    title: &'static str,
+    work_title: String,
+    work_description: String,
+    texts: Vec<PublicTextItem>,
+    show_repo_link: bool,
+}
+struct PublicTextItem {
+    id: String,
+    title: String,
+}
+
+pub async fn public_work_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let work = match editorial_store::get_work(&state.db, &id).await {
+        Ok(Some(w)) => w,
+        _ => return not_found(),
+    };
+    if work.deleted_at.is_some() || work.visibility != Visibility::Public {
+        return not_found();
+    }
+    let texts = match editorial_store::list_public_texts_for_work(&state.db, &id).await {
+        Ok(v) => v,
+        Err(e) => return ise(e),
+    };
+    let items = texts
+        .into_iter()
+        .map(|t| PublicTextItem {
+            id: t.id,
+            title: t.title,
+        })
+        .collect();
+    html(PublicWorkTemplate {
+        title: "Work",
+        work_title: work.title,
+        work_description: work.description,
+        texts: items,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "public_text.html")]
+struct PublicTextTemplate {
+    title: &'static str,
+    text_title: String,
+    work_id: String,
+    work_title: String,
+    content: String,
+    has_revision: bool,
+    show_repo_link: bool,
+}
+
+pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some((text, rev)) =
+        (match editorial_store::get_public_text_with_current_revision(&state.db, &id).await {
+            Ok(v) => v,
+            Err(e) => return ise(e),
+        })
+    else {
+        return not_found();
+    };
+    let work = match editorial_store::get_work(&state.db, &text.work_id).await {
+        Ok(Some(w)) => w,
+        _ => return not_found(),
+    };
+    let content = rev
+        .as_ref()
+        .map(|r| r.content_text.clone())
+        .unwrap_or_default();
+    let has_revision = rev.is_some();
+    html(PublicTextTemplate {
+        title: "Text",
+        text_title: text.title,
+        work_id: work.id,
+        work_title: work.title,
+        content,
+        has_revision,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "trash.html")]
+struct TrashTemplate {
+    title: &'static str,
+    works: Vec<TrashWorkItem>,
+    texts: Vec<TrashTextItem>,
+    revisions: Vec<TrashRevisionItem>,
+    csrf_token: String,
+    show_repo_link: bool,
+}
+struct TrashWorkItem {
+    id: String,
+    title: String,
+}
+struct TrashTextItem {
+    id: String,
+    title: String,
+    work_id: String,
+}
+struct TrashRevisionItem {
+    id: String,
+    text_id: String,
+    created_at: String,
+}
+
+pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let works = editorial_store::list_trashed_works(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| TrashWorkItem {
+            id: w.id,
+            title: w.title,
+        })
+        .collect();
+    let texts = editorial_store::list_trashed_texts(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| TrashTextItem {
+            id: t.id,
+            title: t.title,
+            work_id: t.work_id,
+        })
+        .collect();
+    let revisions = editorial_store::list_trashed_revisions(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| TrashRevisionItem {
+            id: r.id,
+            text_id: r.text_id,
+            created_at: r.created_at,
+        })
+        .collect();
+    let mut h = HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (
+        h,
+        html(TrashTemplate {
+            title: "Trash",
+            works,
+            texts,
+            revisions,
+            csrf_token: csrf,
+            show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+        }),
+    )
+        .into_response()
+}
+
+pub async fn restore_text_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::restore_text(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
+pub async fn restore_revision_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::restore_revision(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
