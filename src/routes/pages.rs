@@ -16,8 +16,14 @@ struct HomeTemplate {
     next_id: String,
     next_when: String,
     recent: Vec<RecentItem>,
+    public_works: Vec<PublicWorkItem>,
     csrf_token: String,
     show_repo_link: bool,
+}
+
+struct PublicWorkItem {
+    id: String,
+    title: String,
 }
 
 pub struct RecentItem {
@@ -67,6 +73,15 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
                 id: p.id,
                 title: p.title,
                 when: p.actual_ended_at.or(p.planned_start_at).unwrap_or_default(),
+            })
+            .collect(),
+        public_works: crate::editorial_store::list_public_works(&state.db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| PublicWorkItem {
+                id: w.id,
+                title: w.title,
             })
             .collect(),
         csrf_token: csrf.clone(),
