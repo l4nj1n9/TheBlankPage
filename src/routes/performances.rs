@@ -77,6 +77,7 @@ pub struct NewPerformanceForm {
     pub start_at_time: Option<String>,
     pub show_spectator_count: Option<String>,
     pub published: Option<String>,
+    pub visibility: Option<String>,
     pub scheduled: Option<String>,
     pub start_now: Option<String>,
     pub csrf_token: String,
@@ -149,6 +150,10 @@ pub async fn create_performance(
         start_at_time: Some(form.start_at_time.as_deref() == Some("true")),
         show_spectator_count: Some(form.show_spectator_count.as_deref() == Some("true")),
         published: Some(form.published.as_deref() == Some("true")),
+        visibility: Some(match form.visibility.as_deref() {
+            Some("public") => crate::editorial::Visibility::Public,
+            _ => crate::editorial::Visibility::Private,
+        }),
         scheduled: Some(scheduled),
     };
     match performance_store::create_performance(&state.db, input).await {

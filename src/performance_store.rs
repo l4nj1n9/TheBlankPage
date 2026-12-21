@@ -40,6 +40,9 @@ fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, Perfo
         target_kind,
         target_value: row.get("target_value"),
         published: row.get::<i64, _>("published") != 0,
+        visibility: row
+            .try_get::<String, _>("visibility")
+            .unwrap_or_else(|_| "private".to_string()),
         start_at_time: row.get::<i64, _>("start_at_time") != 0,
         end_at_scheduled_time: row.get::<i64, _>("end_at_scheduled_time") != 0,
         cancel_message: row.get("cancel_message"),
@@ -113,14 +116,17 @@ pub async fn create_performance(
     let show_spectator_count = input.show_spectator_count.unwrap_or(true);
     let published = input.published.unwrap_or(false);
     let start_at_time = input.start_at_time.unwrap_or(false);
+    let visibility = input
+        .visibility
+        .unwrap_or(crate::editorial::Visibility::Private);
 
     sqlx::query(
         "INSERT INTO performances (
             id,title,description,status,planned_start_at,planned_duration_seconds,
             target_kind,target_value,published,start_at_time,end_at_scheduled_time,
             cancel_message,actual_started_at,actual_ended_at,final_text,final_text_published,
-            replay_public,show_spectator_count,log_id,created_at,updated_at,trashed_at,state_before_trash
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,NULL,NULL,NULL,0,0,?12,?13,?14,?14,NULL,NULL)"
+            replay_public,show_spectator_count,log_id,created_at,updated_at,trashed_at,state_before_trash,visibility
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,NULL,NULL,NULL,0,0,?12,?13,?14,?14,NULL,NULL,?15)"
     )
     .bind(&id)
     .bind(&title)
@@ -136,6 +142,7 @@ pub async fn create_performance(
     .bind(if show_spectator_count { 1i64 } else { 0i64 })
     .bind(&log_id)
     .bind(&now)
+    .bind(visibility.as_str())
     .execute(pool)
     .await?;
 
@@ -564,6 +571,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(true),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
@@ -608,6 +616,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(true),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
@@ -639,6 +648,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(false),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
@@ -667,6 +677,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(false),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
@@ -714,6 +725,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(true),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
@@ -732,6 +744,7 @@ mod tests {
                 target_kind: None,
                 target_value: None,
                 published: Some(true),
+                visibility: None,
                 start_at_time: None,
                 end_at_scheduled_time: None,
                 show_spectator_count: None,
