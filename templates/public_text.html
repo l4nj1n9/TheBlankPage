@@ -8,6 +8,7 @@
 <section class="form-card">
   <h2>Current revision</h2>
   {% if has_revision %}
+  {% if current_performance_id != "" %}<p class="muted">From performance: <a href="/performances/{{ current_performance_id }}">{{ current_performance_title }}</a></p>{% endif %}
   <pre style="white-space:pre-wrap; font-family:inherit;">{{ content }}</pre>
   {% else %}
   <p class="muted">No public revision available.</p>

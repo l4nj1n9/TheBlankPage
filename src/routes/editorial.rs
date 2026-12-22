@@ -657,6 +657,8 @@ struct PublicTextTemplate {
     work_title: String,
     content: String,
     has_revision: bool,
+    current_performance_id: String,
+    current_performance_title: String,
     revisions: Vec<PublicRevisionItem>,
     show_repo_link: bool,
 }
@@ -708,6 +710,16 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         .map(|r| r.content_text.clone())
         .unwrap_or_default();
     let has_revision = rev.is_some();
+    let (current_performance_id, current_performance_title) = if let Some(pid) =
+        rev.as_ref().and_then(|r| r.performance_id.as_deref())
+    {
+        match crate::performance_store::get_performance(&state.db, pid).await {
+            Ok(Some(p)) if crate::performance_store::is_public_performance(&p) => (p.id, p.title),
+            _ => (String::new(), String::new()),
+        }
+    } else {
+        (String::new(), String::new())
+    };
     html(PublicTextTemplate {
         title: "Text",
         text_title: text.title,
@@ -715,6 +727,8 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         work_title: work.title,
         content,
         has_revision,
+        current_performance_id,
+        current_performance_title,
         revisions: items,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     })
@@ -731,6 +745,8 @@ struct PublicRevisionTemplate {
     created_at: String,
     source: String,
     content: String,
+    performance_id: String,
+    performance_title: String,
     show_repo_link: bool,
 }
 
@@ -759,6 +775,15 @@ pub async fn public_revision_page(
         Ok(Some(w)) => w,
         _ => return not_found(),
     };
+    let (performance_id, performance_title) = if let Some(pid) = rev.performance_id.as_deref() {
+        match crate::performance_store::get_performance(&state.db, pid).await {
+            Ok(Some(p)) if crate::performance_store::is_public_performance(&p) => (p.id, p.title),
+            _ => (String::new(), String::new()),
+        }
+    } else {
+        (String::new(), String::new())
+    };
+
     html(PublicRevisionTemplate {
         title: "Revision",
         text_id: text.id,
@@ -768,6 +793,8 @@ pub async fn public_revision_page(
         created_at: rev.created_at,
         source: rev.source.to_string(),
         content: rev.content_text,
+        performance_id,
+        performance_title,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     })
 }
