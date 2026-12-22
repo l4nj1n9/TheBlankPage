@@ -376,4 +376,69 @@ mod tests {
         assert_eq!(current.content_text, "one");
         assert_eq!(current.source.as_str(), "manual");
     }
+
+    #[tokio::test]
+    async fn create_performance_can_link_existing_text() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "My text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let texts_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let body = format!(
+            "title=Perf+One&description=&text_id={}&planned_start_at=&planned_duration_minutes=&target_kind=&target_value=&published=false&visibility=private&csrf_token={}",
+            text.id, csrf
+        );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/performances")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let loc = res.headers().get("location").unwrap().to_str().unwrap();
+        assert!(loc.starts_with("/author/performances/"));
+
+        let texts_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(texts_after, texts_before);
+
+        let perf: (String, Option<String>) =
+            sqlx::query_as("SELECT title, text_id FROM performances LIMIT 1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(perf.0, "Perf One");
+        assert_eq!(perf.1.as_deref(), Some(text.id.as_str()));
+    }
 }
