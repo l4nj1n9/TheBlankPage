@@ -13,8 +13,14 @@ use serde::Deserialize;
 #[template(path = "performance_new.html")]
 struct NewPerformanceTemplate {
     title: &'static str,
+    texts: Vec<TextOption>,
     csrf_token: String,
     show_repo_link: bool,
+}
+
+struct TextOption {
+    id: String,
+    label: String,
 }
 
 pub async fn new_performance_page(
@@ -26,6 +32,24 @@ pub async fn new_performance_page(
     }
     let csrf =
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+
+    // Text picker (E2): allow linking to an existing text, or auto-create.
+    let mut texts = Vec::new();
+    if let Ok(works) = crate::editorial_store::list_works(&state.db, false).await {
+        for w in works {
+            if let Ok(ts) =
+                crate::editorial_store::list_texts_for_work(&state.db, &w.id, false).await
+            {
+                for t in ts {
+                    texts.push(TextOption {
+                        id: t.id,
+                        label: format!("{} / {}", w.title, t.title),
+                    });
+                }
+            }
+        }
+    }
+
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
@@ -36,6 +60,7 @@ pub async fn new_performance_page(
         Html(
             NewPerformanceTemplate {
                 title: "New performance",
+                texts,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
@@ -67,6 +92,7 @@ fn parse_optional_i64(name: &str, v: Option<String>) -> Result<Option<i64>, Stri
 pub struct NewPerformanceForm {
     pub title: String,
     pub description: Option<String>,
+    pub text_id: Option<String>,
     pub planned_start_at: Option<String>,
     pub planned_start_date: Option<String>,
     pub planned_start_time: Option<String>,
@@ -144,18 +170,35 @@ pub async fn create_performance(
         _ => crate::editorial::Visibility::Private,
     };
     let description = empty_to_none(form.description);
-    // E2: performance concerns exactly one text. Auto-create work+text for now (no text picker UI yet).
-    let (_work, text) = match crate::editorial_store::create_text_with_auto_work(
-        &state.db,
-        None,
-        form.title.trim(),
-        description.as_deref().unwrap_or(""),
-        perf_visibility,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    // E2: performance concerns exactly one text. Link to selected text, or auto-create work+text.
+    let selected_text_id = empty_to_none(form.text_id);
+    let linked_text_id = if let Some(tid) = selected_text_id {
+        match crate::editorial_store::get_text(&state.db, &tid).await {
+            Ok(Some(t)) => {
+                if t.deleted_at.is_some() {
+                    return (StatusCode::BAD_REQUEST, "selected text is deleted").into_response();
+                }
+                t.id
+            }
+            Ok(None) => {
+                return (StatusCode::BAD_REQUEST, "selected text not found").into_response();
+            }
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
+    } else {
+        let (_work, text) = match crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            form.title.trim(),
+            description.as_deref().unwrap_or(""),
+            perf_visibility,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
+        text.id
     };
     let input = CreatePerformanceInput {
         title: form.title,
@@ -170,7 +213,7 @@ pub async fn create_performance(
         published: Some(form.published.as_deref() == Some("true")),
         visibility: Some(perf_visibility),
         scheduled: Some(scheduled),
-        text_id: Some(text.id),
+        text_id: Some(linked_text_id),
     };
     match performance_store::create_performance(&state.db, input).await {
         Ok(perf) => {
@@ -213,6 +256,7 @@ struct AuthorPerformanceTemplate {
     status: String,
     published: String,
     log_id: String,
+    text_id: String,
     target_kind: String,
     target_value: String,
     planned_start_at: String,
@@ -244,6 +288,7 @@ pub async fn author_performance_page(
             "no".into()
         },
         log_id: perf.log_id,
+        text_id: perf.text_id.unwrap_or_default(),
         target_kind: perf
             .target_kind
             .map(|t| t.as_str().to_string())
@@ -635,6 +680,8 @@ struct PerformanceTemplate {
     duration: String,
     event_count: String,
     cancel_message: String,
+    linked_text_id: String,
+    linked_text_title: String,
     show_repo_link: bool,
 }
 
@@ -644,7 +691,9 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !(perf.published || perf.visibility == "public") {
+    if perf.status == crate::performance::PerformanceStatus::Trashed
+        || !(perf.published || perf.visibility == "public")
+    {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let target = match (perf.target_kind, perf.target_value) {
@@ -707,6 +756,15 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         }
         _ => "".to_string(),
     };
+    let (linked_text_id, linked_text_title) = if let Some(tid) = perf.text_id.as_ref() {
+        match crate::editorial_store::get_public_text_with_current_revision(&state.db, tid).await {
+            Ok(Some((t, _))) => (t.id, t.title),
+            _ => (String::new(), String::new()),
+        }
+    } else {
+        (String::new(), String::new())
+    };
+
     let tpl = PerformanceTemplate {
         title: "Performance",
         performance_id: perf.id.clone(),
@@ -723,6 +781,8 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         duration,
         event_count: event_count.to_string(),
         cancel_message: perf.cancel_message.unwrap_or_default(),
+        linked_text_id,
+        linked_text_title,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
@@ -748,7 +808,9 @@ pub async fn performance_text_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !(perf.published || perf.visibility == "public") {
+    if perf.status == crate::performance::PerformanceStatus::Trashed
+        || !(perf.published || perf.visibility == "public")
+    {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let stored: Option<String> =

@@ -27,6 +27,12 @@
     <p><a href="/performances/{{ performance_id }}/text">Read final text</a></p>
   </article>
   {% endif %}
+  {% if linked_text_id != "" %}
+  <article class="status-card">
+    <h2>Text</h2>
+    <p><a href="/texts/{{ linked_text_id }}">{{ linked_text_title }}</a></p>
+  </article>
+  {% endif %}
   <article class="status-card">
     <h2>Details</h2>
     <p class="muted">Target: {{ target }}</p>
