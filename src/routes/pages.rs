@@ -144,7 +144,6 @@ struct AuthorDashboardTemplate {
     live_id: String,
     live_title: String,
     live_log_id: String,
-    csrf_token: String,
     total_count: i64,
     scheduled_count: i64,
     completed_count: i64,
@@ -162,13 +161,6 @@ pub async fn author_dashboard(
         .await
         .ok()
         .flatten();
-    let csrf =
-        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
-    let mut h = axum::http::HeaderMap::new();
-    h.insert(
-        axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
-    );
     let total_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances")
         .fetch_one(&state.db)
         .await
@@ -188,14 +180,13 @@ pub async fn author_dashboard(
         live_id: live.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
         live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
-        csrf_token: csrf,
         total_count,
         scheduled_count,
         completed_count,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     match tpl.render() {
-        Ok(html) => (h, Html(html)).into_response(),
+        Ok(html) => Html(html).into_response(),
         Err(err) => {
             tracing::error!(%err, "template render error");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
