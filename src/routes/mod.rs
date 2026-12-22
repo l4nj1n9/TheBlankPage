@@ -636,4 +636,102 @@ mod tests {
         assert!(html.contains("Public text"));
         assert!(!html.contains("Secret text"));
     }
+
+    #[tokio::test]
+    async fn public_work_page_404_for_private_work() {
+        let state = test_state().await;
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "Private Work",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/works/{}", work.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn public_text_page_404_when_work_is_private() {
+        let state = test_state().await;
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::set_work_visibility(
+            &state.db,
+            &work.id,
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn create_performance_rejects_unknown_selected_text() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let app = test_router(state.clone());
+        let body = format!(
+            "title=Perf+One&description=&text_id=nope&planned_start_at=&planned_duration_minutes=&target_kind=&target_value=&published=false&visibility=private&csrf_token={}",
+            csrf
+        );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/performances")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let perf_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(perf_count, 0);
+    }
 }
