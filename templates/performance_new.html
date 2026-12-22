@@ -20,6 +20,17 @@
       <textarea id="description" name="description" rows="4" placeholder="Optional context for readers"></textarea>
     </div>
 
+    <div class="field">
+      <label for="text_id">Linked text</label>
+      <select id="text_id" name="text_id">
+        <option value="">Create a new text automatically</option>
+        {% for t in texts %}
+        <option value="{{ t.id }}">{{ t.label }}</option>
+        {% endfor %}
+      </select>
+      <p class="help">A performance concerns one text. You can link an existing text or let the platform create one.</p>
+    </div>
+
     <div class="field-row">
       <div class="field">
         <label for="planned_start_at">Planned start (optional)</label>
