@@ -441,4 +441,109 @@ mod tests {
         assert_eq!(perf.0, "Perf One");
         assert_eq!(perf.1.as_deref(), Some(text.id.as_str()));
     }
+
+    #[tokio::test]
+    async fn create_performance_auto_creates_text_when_none_selected() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let app = test_router(state.clone());
+        let body = format!(
+            "title=Auto+Perf&description=desc&text_id=&planned_start_at=&planned_duration_minutes=&target_kind=&target_value=&published=false&visibility=private&csrf_token={}",
+            csrf
+        );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/performances")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM works), (SELECT COUNT(*) FROM texts), (SELECT COUNT(*) FROM performances)",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
+
+        let perf: (String, Option<String>) =
+            sqlx::query_as("SELECT title, text_id FROM performances LIMIT 1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(perf.0, "Auto Perf");
+        assert!(perf.1.is_some());
+    }
+
+    #[tokio::test]
+    async fn create_performance_rejects_deleted_selected_text() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "My text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_text(&state.db, &text.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let body = format!(
+            "title=Perf+One&description=&text_id={}&planned_start_at=&planned_duration_minutes=&target_kind=&target_value=&published=false&visibility=private&csrf_token={}",
+            text.id, csrf
+        );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/performances")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        // no new performance should be created for a deleted text
+        let perf_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(perf_count, 0);
+    }
 }
