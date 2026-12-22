@@ -13,7 +13,8 @@ Implemented prototype pieces (to be aligned with `specification/`):
 - **Author editor (prototype)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation, local draft autosave/restore (`localStorage`), JSON event-log export.
 - **Replay engine (prototype)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
 - **Live distribution (prototype)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq`.
-- **Session/performance management (prototype)**: sessions table/model/state machine (`draft/scheduled/waiting/live/completed`), session creation + author session page, session-bound WS log, basic target/time/spectator indicators.
+- **Performance management (prototype)**: performances table/model/state machine (`draft/scheduled/active/completed/cancelled/trashed`), performance creation + author performance page, performance-bound WS log, basic target/time/spectator indicators.
+- **Editorial model (in progress)**: `Work/Text/Revision` foundation, manual revisions, text/work visibility, trash/restore basics, public work/text pages, and performance-to-revision creation on end.
 
 Known gaps vs canonical spec: stronger rate limiting/hardening, full undo/redo semantic capture (current: markers + diff text effects; replayed text is deterministic), push keygen depends on Node at setup (pragmatic), email retry/templating, richer stats/dashboard, accessibility/security audit. Implemented: SMTP setup + password reset + double opt-in subscription + unsubscribe, basic login rate limit, COOKIE_SECURE env, snapshot seek (server/API/replay bootstrap), VAPID keys stored/generated at setup, SW + browser push subscribe, push send on schedule/cancel, RSS/ICS, cancel/trash/restore. See `specification/IMPLEMENTATION_PLAN.md`.
 
@@ -40,7 +41,7 @@ Run the app:
 cargo run
 ```
 
-The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author` (create/list performances). Performance editor: `/author/performances/{id}`. New performance: `http://127.0.0.1:3000/performances/new`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...`).
+The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author`. Works: `/author/works`. New performance: `http://127.0.0.1:3000/performances/new`. Performance editor: `/author/performances/{id}`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...&t_ms=...`).
 
 > **DB reset required after realignment steps** (migrations were rewritten): `rm -f data/the-blank-page.db*` then run again.
 

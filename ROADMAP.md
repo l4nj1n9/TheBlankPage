@@ -15,9 +15,9 @@
 Working prototype pieces (not yet spec-aligned):
 - Rust/Axum/Tokio server, Askama templates, static files, SQLite + migrations, `GET /health`, graceful shutdown.
 - Event log v1 prototype (`the-blank-page.event-log`, JSON, UTF-16 offsets), append-only `event_log_events`, deterministic reconstruction (`src/events/*`), tests.
-- Author editor (`/author/editor` legacy, `/author/sessions/{id}` session-bound) with Milkdown, local draft autosave, WS send, JSON export.
+- Author editor (`/author/editor` legacy, `/author/performances/{id}` performance-bound) with Milkdown, local draft autosave, WS send, JSON export.
 - Replay (`/replay?log_id=...`) with standalone JS engine, play/pause/speed/scrub/snapshots, live WS catchup, `t_ms` deep-link param.
-- Session management prototype: DB/model/routes for draft/scheduled/waiting/live/completed, author dashboard/pages, public session pages, final text stored on completion, publish flag, auto-end/disconnect grace.
+- Performance management prototype: DB/model/routes for draft/scheduled/active/completed/cancelled/trashed, author dashboard/pages, public performance pages, final text stored on completion, publish flag, auto-end/disconnect grace.
 
 Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
@@ -44,7 +44,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] **E0 (docs):** new spec accepted as active editorial model; old specs moved to `specification/v1/`.
 - [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
 - [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored); ending a performance creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** explicit text picker UI, edit-outside-performance flow, revision UI.
-- [x] **E3 (partial):** author can create works/texts, edit text outside performance (manual revision, no event log), list revisions, set text/revision visibility, start performance from text.
+- [x] **E3 (partial):** author can create works/texts, edit text outside performance (manual revision, no event log), list revisions, set text/revision visibility, start performance from text, restore an older revision as a new current revision (copy, no history loss).
 - [x] **E4 (partial):** performance visibility respected in public list/page/feeds (`public` or published). Full hierarchical enforcement for work/text/revision public pages still pending.
 - [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; basic UI actions for trash work/text/revision. Restore/permanent-purge UI and full independent-deletion coverage still pending.
 - [x] **E6 (partial):** author nav includes Works; basic Work/Text/Revision pages added. Public work/text/revision pages still pending.
@@ -59,10 +59,9 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
 ## 5. Known limitations / debt (current prototype)
 
-- Author pages/WS are **not protected** (must be fixed in A1).
-- Status model conflicts with spec (`waiting`/`live` vs `scheduled`/`active`, missing cancelled/trashed).
-- Event envelope lacks `event_id`/schema version/client timestamp/idempotency/snapshots/undo/redo/paste/start/end.
-- `session` naming/routes permeate code and UI.
+- Security hardening is partial (basic auth/CSRF/rate-limit exist; needs stronger rate limiting/storage, setup hardening, broader audit).
+- Event contract still needs deeper semantic fidelity (undo/redo/paste markers exist but full semantic capture/UX is incomplete).
+- Legacy/performance-first surfaces still coexist with the new editorial model; text picker and full editorial public/trash flows are incomplete.
 - No public waiting page/countdown, no spectator position persistence.
 - RSS/ICS exist as basic endpoints; email subscription capture + unsubscribe + basic SMTP send (configured at setup) exist; no push notifications/double opt-in/retry queue.
 - Cancel/trash/restore flows exist (basic).
@@ -80,7 +79,7 @@ cargo fmt --check
 cd web && npm run build
 ```
 
-Useful paths (current prototype): `/`, `/author`, `/author/editor`, `/author/sessions`, `/sessions/new`, `/sessions/{id}`, `/replay?log_id=...`, `/health`.
+Useful paths (current prototype): `/`, `/author`, `/author/works`, `/author/editor` (legacy), `/performances/new`, `/performances/{id}`, `/author/performances/{id}`, `/replay?log_id=...`, `/health`.
 
 Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNBOUNDED_DISCONNECT_GRACE_SECONDS`). See `.env.example`.
 
