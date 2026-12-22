@@ -690,6 +690,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn complete_expired_performance_uses_end_path_and_creates_revision() {
+        let pool = test_pool().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "Perf text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Perf".into(),
+                description: None,
+                planned_start_at: Some("2000-01-01T10:00:00Z".into()),
+                planned_duration_minutes: Some(1),
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: Some(true),
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let _started = start_performance(&pool, &p.id).await.unwrap();
+
+        let n = complete_expired_performances(&pool).await.unwrap();
+        assert_eq!(n, 1);
+
+        let ended = get_performance(&pool, &p.id).await.unwrap().unwrap();
+        assert_eq!(ended.status, PerformanceStatus::Completed);
+        assert!(ended.actual_ended_at.is_some());
+
+        let revs = crate::editorial_store::list_revisions_for_text(&pool, &text.id, false)
+            .await
+            .unwrap();
+        assert_eq!(revs.len(), 1);
+        assert_eq!(revs[0].source.as_str(), "performance");
+        assert_eq!(revs[0].performance_id.as_deref(), Some(p.id.as_str()));
+    }
+
+    #[tokio::test]
     async fn cancel_scheduled_performance() {
         let pool = test_pool().await;
         let p = create_performance(
