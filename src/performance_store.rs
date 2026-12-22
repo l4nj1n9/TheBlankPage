@@ -596,6 +596,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn final_text_matches_deterministic_replay_harness() {
+        let pool = test_pool().await;
+        let log_id = "harness-perf";
+        crate::events::replay_harness::seed(&pool, log_id).await;
+        assert_eq!(
+            compute_final_text(&pool, log_id).await.unwrap(),
+            crate::events::replay_harness::FINAL_TEXT
+        );
+        crate::events::replay_harness::assert_converges(
+            &pool,
+            log_id,
+            crate::events::replay_harness::FINAL_TEXT,
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn create_start_end_performance() {
         let pool = test_pool().await;
         let p = create_performance(

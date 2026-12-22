@@ -1,5 +1,7 @@
 pub mod format;
 pub mod model;
+#[cfg(test)]
+pub mod replay_harness;
 pub mod state;
 pub mod store;
 
