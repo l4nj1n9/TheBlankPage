@@ -1,6 +1,6 @@
 # Roadmap / Handoff
 
-> Last updated: 2026-12-21
+> Last updated: 2026-12-22
 > Status: **realigning to the new editorial model spec** (Work/Text/Revision/Performance).
 
 ## 1. Source of truth
@@ -36,18 +36,18 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] Step 1 (done): renamed session->performance (code/routes/templates), status model realigned to `draft|scheduled|active|completed|cancelled|trashed` (no `waiting` DB status), new `performances` migration (old 0003-0005 replaced). **DB reset required** (`rm -f data/the-blank-page.db*` then run).
 - [x] Step 2 (partial): event envelope v2 (`event_id`, `schema_version`, `seq`, `t_ms` server timestamp, optional `client_ts_ms`), idempotent insert by `(log_id,event_id)`, event types extended (`text_paste`, `history_undo/redo`, `editor_start/end`) in contract + state/replay handling, snapshots table + periodic save every 50 events; snapshot read/seek used for final-text recompute and exposed via log/performance snapshot+events APIs; replay JS bootstraps from snapshot. **DB reset required** after migration rewrites/additions. TODO: deeper undo/redo semantic capture (current: markers + text diffs = deterministic text replay).
 - [x] Step 3 (partial): WS author role checks auth token; JS naming cleaned up a bit (`performanceStatus`, removed fake local `session_start`), rebuilt assets. More contract/UX cleanup still needed.
-- [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and author POST actions. Password reset by email (SMTP-configured), basic in-memory login rate limit, and `COOKIE_SECURE` env flag added. **Missing (spec):** stronger rate limiting/storage, first-run setup lock hardening, broader security audit.
-- [x] Tests (A1 baseline): transitions/idempotency, auth/CSRF/token-validation, and route-level guard tests (unauth redirect + CSRF 403). WS author gate is covered by token-validation logic; full WS integration harness and deterministic replay harness remain.
+- [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and author POST actions. Password reset by email (SMTP-configured), in-memory rate limiting (login + password reset, bounded/pruned), and `COOKIE_SECURE` env flag added. **Missing (spec):** durable rate-limit storage, first-run setup lock hardening, broader security audit.
+- [x] Tests (A1 baseline): transitions/idempotency, auth/CSRF/token-validation, and route-level guard tests (unauth redirect + CSRF 403). Added visibility enforcement for WS spectators and log/performance APIs, a deterministic replay harness (`src/events/replay_harness.rs`) covering strict/best-effort/DB catchup/snapshot-assisted replay, and rate-limit tests. Full WS integration harness still pending.
 
 ### New editorial model milestones (active)
 
 - [x] **E0 (docs):** new spec accepted as active editorial model; old specs moved to `specification/v1/`.
 - [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
-- [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored); ending a performance creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** explicit text picker UI, edit-outside-performance flow, revision UI.
+- [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored) or links an existing non-deleted text via picker; ending a performance (manual or auto-expiry via `end_performance`) creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** edit-outside-performance flow in performance UI, richer revision UI.
 - [x] **E3 (partial):** author can create works/texts, edit text outside performance (manual revision, no event log), list revisions, set text/revision visibility, start performance from text, restore an older revision as a new current revision (copy, no history loss).
-- [x] **E4 (partial):** performance visibility respected in public list/page/feeds (`public` or published). Full hierarchical enforcement for work/text/revision public pages still pending.
-- [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; basic UI actions for trash work/text/revision. Restore/permanent-purge UI and full independent-deletion coverage still pending.
-- [x] **E6 (partial):** author nav includes Works; basic Work/Text/Revision pages added. Public work/text/revision pages still pending.
+- [x] **E4 (partial):** hierarchical visibility enforced on public work/text/revision pages and APIs (deleted/private ancestor hides descendants; private revision hidden while earlier public revisions remain public), performance visibility respected in public list/page/feeds and WS/log APIs (`published || visibility='public'`, excluding `trashed`; author session allowed for private). **Missing:** full public navigation polish and exhaustive surface audit.
+- [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; basic UI actions for trash work/text/revision; editorial trash no longer touches performance lifecycle (separate status/trashed_at). Restore/permanent-purge UI and full independent-deletion coverage still pending.
+- [x] **E6 (partial):** author nav includes Works; Work/Text/Revision pages added; public work/text pages and public revision history (`/texts/{id}/revisions/{revision_id}`) added. **Missing:** fuller public navigation and linked-performance cross-links.
 
 ### Legacy milestones (v1, keep as technical reference)
 - M1/M2: editor+event engine fidelity (partial).
@@ -85,9 +85,9 @@ Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNB
 
 ## 7. Suggested next step
 
-Continue A1/M1-M3 foundations in small commits:
-1. Add focused auth/CSRF/WS-author-rejection tests; run `cargo fmt && cargo test`.
-2. Finish A1 foundations: snapshot read/seek use path, emit/use `editor.start/end` consistently on client where appropriate, JS naming/contract cleanup.
-3. Implement M2/M3 editor+live fidelity: capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
-4. Implement M4+ flows: waiting/countdown/live public page states, cancel/trash dashboard/settings, notifications, stats, security/accessibility hardening.
+Continue in small tested commits:
+1. **A1/M7 hardening:** durable rate-limit storage, first-run setup lock hardening, full WS integration harness (real upgrade + role reuse + catchup).
+2. **M2/M3 editor+live fidelity:** capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
+3. **E4-E6 completeness:** public navigation across work/text/revision/performance, independent deletion/restoration and permanent-purge UI, exhaustive visibility checks on remaining surfaces.
+4. **Public/live UX:** waiting/countdown/live public page states, spectator position persistence, richer stats/dashboard and accessibility pass.
 Update README/ROADMAP and commit after each significant step.
