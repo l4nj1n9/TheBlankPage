@@ -85,6 +85,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/revisions/{id}/restore",
             post(editorial::restore_revision_route),
         )
+        .route(
+            "/author/revisions/{id}/copy-as-current",
+            post(editorial::copy_revision_as_current_route),
+        )
         .route("/author/trash", get(editorial::trash_page))
         .route("/author/trash/empty", post(editorial::empty_trash))
         .route("/works/{id}", get(editorial::public_work_page))

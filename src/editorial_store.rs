@@ -446,6 +446,32 @@ mod tests {
         // but text remains public
         assert_eq!(text.visibility, Visibility::Public);
     }
+
+    #[tokio::test]
+    async fn copy_revision_creates_new_current_without_deleting_history() {
+        let pool = test_pool().await;
+        let (_work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &text.id, "one", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let _r2 = create_revision(&pool, &text.id, "two", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r3 = copy_revision_as_new_current(&pool, &r1.id).await.unwrap();
+        assert!(r3.is_current);
+        assert_eq!(r3.content_text, "one");
+        assert_eq!(r3.source, RevisionSource::Manual);
+        let t = get_text(&pool, &text.id).await.unwrap().unwrap();
+        assert_eq!(t.current_revision_id.as_deref(), Some(r3.id.as_str()));
+        let revs = list_revisions_for_text(&pool, &text.id, false)
+            .await
+            .unwrap();
+        assert_eq!(revs.len(), 3);
+        // original r1 still exists
+        assert!(revs.iter().any(|r| r.id == r1.id));
+    }
 }
 
 pub async fn set_work_visibility(
@@ -676,6 +702,35 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
         .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Copy an existing revision's content into a new current manual revision.
+/// This is the safe "restore old revision" path (creates history, no deletion).
+pub async fn copy_revision_as_new_current(
+    pool: &SqlitePool,
+    revision_id: &str,
+) -> Result<Revision, EditorialError> {
+    let rev = get_revision(pool, revision_id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if rev.deleted_at.is_some() {
+        return Err(EditorialError::Conflict("revision is deleted".into()));
+    }
+    let text = get_text(pool, &rev.text_id)
+        .await?
+        .ok_or(EditorialError::NotFound)?;
+    if text.deleted_at.is_some() {
+        return Err(EditorialError::Conflict("text is deleted".into()));
+    }
+    create_revision(
+        pool,
+        &rev.text_id,
+        &rev.content_text,
+        RevisionSource::Manual,
+        None,
+        None,
+    )
+    .await
 }
 
 pub async fn list_public_works(pool: &SqlitePool) -> Result<Vec<Work>, EditorialError> {

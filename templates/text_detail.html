@@ -68,6 +68,13 @@
             <input type="hidden" name="visibility" value="{% if r.visibility == "public" %}private{% else %}public{% endif %}" />
             <button type="submit" class="btn-secondary">Toggle visibility</button>
           </form>
+          {% if r.is_current %}
+          {% else %}
+          <form method="post" action="/author/revisions/{{ r.id }}/copy-as-current" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn-secondary">Restore as new current</button>
+          </form>
+          {% endif %}
           <form method="post" action="/author/revisions/{{ r.id }}/trash" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <button type="submit" class="btn-secondary">Trash</button>

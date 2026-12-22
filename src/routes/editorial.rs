@@ -603,7 +603,7 @@ pub async fn empty_trash(
         return r;
     }
     match editorial_store::empty_trash(&state.db).await {
-        Ok(_) => Redirect::to("/author/works").into_response(),
+        Ok(_) => Redirect::to("/author/trash").into_response(),
         Err(e) => bad(e),
     }
 }
@@ -801,6 +801,24 @@ pub async fn restore_revision_route(
     }
     match editorial_store::restore_revision(&state.db, &id).await {
         Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+pub async fn copy_revision_as_current_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::copy_revision_as_new_current(&state.db, &id).await {
+        Ok(rev) => Redirect::to(&format!("/author/texts/{}", rev.text_id)).into_response(),
         Err(e) => bad(e),
     }
 }
