@@ -115,17 +115,13 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
 
 #[derive(Template)]
 #[template(path = "author.html")]
-struct AuthorTemplate {
-    show_repo_link: bool,
-}
+struct AuthorTemplate;
 
 pub async fn author(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
-    let template = AuthorTemplate {
-        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
-    };
+    let template = AuthorTemplate;
     match template.render() {
         Ok(html) => Html(html).into_response(),
         Err(err) => {
