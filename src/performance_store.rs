@@ -188,34 +188,6 @@ pub async fn list_performances(pool: &SqlitePool) -> Result<Vec<Performance>, Pe
     rows.into_iter().map(row_to_performance).collect()
 }
 
-async fn update_status(
-    pool: &SqlitePool,
-    id: &str,
-    from: PerformanceStatus,
-    to: PerformanceStatus,
-) -> Result<Performance, PerformanceError> {
-    if !from.can_transition_to(to) {
-        return Err(PerformanceError::InvalidTransition { from, to });
-    }
-    let now = now_rfc3339();
-    let res =
-        sqlx::query("UPDATE performances SET status=?1, updated_at=?2 WHERE id=?3 AND status=?4")
-            .bind(to.as_str())
-            .bind(&now)
-            .bind(id)
-            .bind(from.as_str())
-            .execute(pool)
-            .await?;
-    if res.rows_affected() == 0 {
-        return Err(PerformanceError::Conflict(
-            "performance state changed concurrently".into(),
-        ));
-    }
-    get_performance(pool, id)
-        .await?
-        .ok_or(PerformanceError::NotFound)
-}
-
 pub async fn start_performance(
     pool: &SqlitePool,
     id: &str,

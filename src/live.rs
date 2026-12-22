@@ -104,11 +104,6 @@ impl LiveHub {
         0
     }
 
-    async fn spectator_count(&self, log_id: &str) -> usize {
-        let channels = self.channels.lock().await;
-        channels.get(log_id).map(|c| c.spectators).unwrap_or(0)
-    }
-
     pub async fn mark_author_connected(&self, log_id: &str) {
         self.author_disconnected_at.lock().await.remove(log_id);
     }
