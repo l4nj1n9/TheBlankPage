@@ -267,4 +267,113 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
+
+    #[tokio::test]
+    async fn copy_revision_as_current_requires_auth_csrf_and_creates_revision() {
+        let state = test_state().await;
+        // seed author/session
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        // seed editorial content
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let r1 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "one",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let _r2 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "two",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // unauth -> redirect
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/revisions/{}/copy-as-current", r1.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("csrf_token=x"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            "/login"
+        );
+
+        // auth but bad csrf -> 403
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/revisions/{}/copy-as-current", r1.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::from("csrf_token=bad"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // auth + csrf -> redirect to text and creates new current revision
+        let csrf = "csrf-test-token";
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/revisions/{}/copy-as-current", r1.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let loc = res.headers().get("location").unwrap().to_str().unwrap();
+        assert_eq!(loc, format!("/author/texts/{}", text.id));
+
+        let revs = crate::editorial_store::list_revisions_for_text(&state.db, &text.id, false)
+            .await
+            .unwrap();
+        assert_eq!(revs.len(), 3);
+        let current = revs.iter().find(|r| r.is_current).unwrap();
+        assert_eq!(current.content_text, "one");
+        assert_eq!(current.source.as_str(), "manual");
+    }
 }
