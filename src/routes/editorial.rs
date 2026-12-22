@@ -660,6 +660,7 @@ struct PublicTextTemplate {
     current_performance_id: String,
     current_performance_title: String,
     revisions: Vec<PublicRevisionItem>,
+    performances: Vec<PublicTextPerformanceItem>,
     show_repo_link: bool,
 }
 struct PublicRevisionItem {
@@ -668,6 +669,11 @@ struct PublicRevisionItem {
     created_at: String,
     source: String,
     is_current: bool,
+}
+struct PublicTextPerformanceItem {
+    id: String,
+    title: String,
+    status: String,
 }
 
 pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -720,6 +726,21 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
     } else {
         (String::new(), String::new())
     };
+    let performances = match crate::performance_store::list_public_performances_for_text(
+        &state.db, &text.id,
+    )
+    .await
+    {
+        Ok(v) => v
+            .into_iter()
+            .map(|p| PublicTextPerformanceItem {
+                id: p.id,
+                title: p.title,
+                status: p.status.as_str().to_string(),
+            })
+            .collect(),
+        Err(e) => return ise(e),
+    };
     html(PublicTextTemplate {
         title: "Text",
         text_title: text.title,
@@ -730,6 +751,7 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         current_performance_id,
         current_performance_title,
         revisions: items,
+        performances,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     })
 }

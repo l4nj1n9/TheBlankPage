@@ -1472,4 +1472,79 @@ mod tests {
             .unwrap();
         assert_eq!(work2_exists, 1);
     }
+
+    #[tokio::test]
+    async fn public_text_page_lists_only_public_linked_performances() {
+        let state = test_state().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Public text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let public = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public perf".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let _private = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private perf".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(body.contains("Public perf"));
+        assert!(!body.contains("Private perf"));
+        assert!(body.contains(&format!("/performances/{}", public.id)));
+    }
 }

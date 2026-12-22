@@ -29,4 +29,16 @@
   </ul>
   {% endif %}
 </section>
+<section class="form-card">
+  <h2>Performances</h2>
+  {% if performances.is_empty() %}
+  <p class="muted">No public performances linked to this text.</p>
+  {% else %}
+  <ul>
+    {% for p in performances %}
+    <li><a href="/performances/{{ p.id }}">{{ p.title }}</a> <span class="muted">({{ p.status }})</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
 {% endblock %}
