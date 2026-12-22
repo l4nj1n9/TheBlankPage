@@ -657,7 +657,15 @@ struct PublicTextTemplate {
     work_title: String,
     content: String,
     has_revision: bool,
+    revisions: Vec<PublicRevisionItem>,
     show_repo_link: bool,
+}
+struct PublicRevisionItem {
+    id: String,
+    text_id: String,
+    created_at: String,
+    source: String,
+    is_current: bool,
 }
 
 pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -680,6 +688,21 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
     ) {
         return not_found();
     }
+    let revisions = match editorial_store::list_public_revisions_for_text(&state.db, &text.id).await
+    {
+        Ok(v) => v,
+        Err(e) => return ise(e),
+    };
+    let items = revisions
+        .into_iter()
+        .map(|r| PublicRevisionItem {
+            id: r.id,
+            text_id: text.id.clone(),
+            created_at: r.created_at,
+            source: r.source.to_string(),
+            is_current: r.is_current,
+        })
+        .collect();
     let content = rev
         .as_ref()
         .map(|r| r.content_text.clone())
@@ -692,6 +715,61 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         work_title: work.title,
         content,
         has_revision,
+        revisions: items,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "public_revision.html")]
+struct PublicRevisionTemplate {
+    title: &'static str,
+    text_id: String,
+    text_title: String,
+    work_id: String,
+    work_title: String,
+    revision_id: String,
+    created_at: String,
+    source: String,
+    content: String,
+    show_repo_link: bool,
+}
+
+pub async fn public_revision_page(
+    State(state): State<AppState>,
+    Path((id, revision_id)): Path<(String, String)>,
+) -> Response {
+    let Some(rev) = (match editorial_store::get_public_revision(&state.db, &revision_id).await {
+        Ok(v) => v,
+        Err(e) => return ise(e),
+    }) else {
+        return not_found();
+    };
+    if rev.text_id != id {
+        return not_found();
+    }
+    let Some((text, _)) =
+        (match editorial_store::get_public_text_with_current_revision(&state.db, &id).await {
+            Ok(v) => v,
+            Err(e) => return ise(e),
+        })
+    else {
+        return not_found();
+    };
+    let work = match editorial_store::get_work(&state.db, &text.work_id).await {
+        Ok(Some(w)) => w,
+        _ => return not_found(),
+    };
+    html(PublicRevisionTemplate {
+        title: "Revision",
+        text_id: text.id,
+        text_title: text.title,
+        work_id: work.id,
+        work_title: work.title,
+        revision_id: rev.id,
+        created_at: rev.created_at,
+        source: rev.source.to_string(),
+        content: rev.content_text,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     })
 }

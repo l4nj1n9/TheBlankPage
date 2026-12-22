@@ -13,4 +13,19 @@
   <p class="muted">No public revision available.</p>
   {% endif %}
 </section>
+<section class="form-card">
+  <h2>Public revision history</h2>
+  {% if revisions.is_empty() %}
+  <p class="muted">No public revisions available.</p>
+  {% else %}
+  <ul>
+    {% for r in revisions %}
+    <li>
+      <a href="/texts/{{ r.text_id }}/revisions/{{ r.id }}">{{ r.created_at }} · {{ r.source }}</a>
+      {% if r.is_current %}<span class="muted">(current)</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
 {% endblock %}

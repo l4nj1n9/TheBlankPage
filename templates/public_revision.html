@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Revision</p>
+  <h1>{{ text_title }}</h1>
+  <p class="muted">
+    From <a href="/works/{{ work_id }}">{{ work_title }}</a> ·
+    <a href="/texts/{{ text_id }}">Text</a> ·
+    {{ source }} · {{ created_at }}
+  </p>
+</section>
+<section class="form-card">
+  <h2>Revision content</h2>
+  <pre style="white-space:pre-wrap; font-family:inherit;">{{ content }}</pre>
+</section>
+{% endblock %}

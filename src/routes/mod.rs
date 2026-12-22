@@ -93,6 +93,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author/trash/empty", post(editorial::empty_trash))
         .route("/works/{id}", get(editorial::public_work_page))
         .route("/texts/{id}", get(editorial::public_text_page))
+        .route(
+            "/texts/{id}/revisions/{revision_id}",
+            get(editorial::public_revision_page),
+        )
         .route("/author/editor", get(pages::author))
         .route("/replay", get(pages::replay))
         .route("/ws/live", get(ws_handler))
@@ -584,7 +588,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let html = String::from_utf8_lossy(&body);
         assert!(!html.contains("secret"));
         assert!(html.contains("No public revision available."));
@@ -631,7 +637,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let html = String::from_utf8_lossy(&body);
         assert!(html.contains("Public text"));
         assert!(!html.contains("Secret text"));
@@ -733,5 +741,161 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(perf_count, 0);
+    }
+
+    #[tokio::test]
+    async fn public_text_exposes_earlier_public_revision_when_current_is_private() {
+        let state = test_state().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Public text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let public_rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "earlier public content",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Public),
+        )
+        .await
+        .unwrap();
+        let private_rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "newer private content",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Private),
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(!html.contains("newer private content"));
+        assert!(html.contains("No public revision available."));
+        assert!(html.contains(&format!("/texts/{}/revisions/{}", text.id, public_rev.id)));
+        assert!(!html.contains(&format!("/texts/{}/revisions/{}", text.id, private_rev.id)));
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/{}", text.id, public_rev.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("earlier public content"));
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/{}", text.id, private_rev.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn public_revision_page_404_for_trashed_or_mismatched_revision() {
+        let state = test_state().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Public text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "content",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_revision(&state.db, &rev.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/{}", text.id, rev.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        let other_text = crate::editorial_store::create_text(
+            &state.db,
+            &_work.id,
+            "Other",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let live_rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "live content",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/texts/{}/revisions/{}",
+                        other_text.id, live_rev.id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 }
