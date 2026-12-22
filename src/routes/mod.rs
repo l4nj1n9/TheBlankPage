@@ -898,4 +898,161 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn private_performance_log_apis_require_author_session() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let event = crate::events::EventEnvelope {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            schema_version: 2,
+            seq: 0,
+            t_ms: 10,
+            client_ts_ms: None,
+            kind: crate::events::EventKind::TextInsert,
+            payload: crate::events::EventPayload::TextInsert {
+                pos: 0,
+                text: "secret".into(),
+            },
+        };
+        crate::events::store::append_event(&state.db, &perf.log_id, &event)
+            .await
+            .unwrap();
+        crate::events::store::save_snapshot(&state.db, &perf.log_id, 0, 10, "secret")
+            .await
+            .unwrap();
+
+        let endpoints = vec![
+            format!("/api/performances/{}", perf.id),
+            format!("/api/performances/{}/events", perf.id),
+            format!("/api/performances/{}/snapshot", perf.id),
+            format!("/api/logs/{}/events", perf.log_id),
+            format!("/api/logs/{}/snapshot", perf.log_id),
+        ];
+        for uri in &endpoints {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "anonymous {uri}");
+
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("cookie", format!("tbp_author={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "author {uri}");
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&body);
+            let expected = if uri.ends_with("/events") || uri.ends_with("/snapshot") {
+                "secret"
+            } else {
+                "Private"
+            };
+            assert!(text.contains(expected), "body {uri}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_performance_log_apis_allow_anonymous() {
+        let state = test_state().await;
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let event = crate::events::EventEnvelope {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            schema_version: 2,
+            seq: 0,
+            t_ms: 10,
+            client_ts_ms: None,
+            kind: crate::events::EventKind::TextInsert,
+            payload: crate::events::EventPayload::TextInsert {
+                pos: 0,
+                text: "public content".into(),
+            },
+        };
+        crate::events::store::append_event(&state.db, &perf.log_id, &event)
+            .await
+            .unwrap();
+        crate::events::store::save_snapshot(&state.db, &perf.log_id, 0, 10, "public content")
+            .await
+            .unwrap();
+
+        for uri in [
+            format!("/api/logs/{}/events", perf.log_id),
+            format!("/api/logs/{}/snapshot", perf.log_id),
+            format!("/api/performances/{}/events", perf.id),
+            format!("/api/performances/{}/snapshot", perf.id),
+        ] {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "public {uri}");
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains("public content"),
+                "body {uri}"
+            );
+        }
+    }
 }
