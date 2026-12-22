@@ -589,4 +589,51 @@ mod tests {
         assert!(!html.contains("secret"));
         assert!(html.contains("No public revision available."));
     }
+
+    #[tokio::test]
+    async fn public_work_page_hides_private_texts() {
+        let state = test_state().await;
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "Work",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let _pub = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Public text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let _priv = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Secret text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/works/{}", work.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("Public text"));
+        assert!(!html.contains("Secret text"));
+    }
 }
