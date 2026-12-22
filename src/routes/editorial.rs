@@ -675,6 +675,13 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(Some(w)) => w,
         _ => return not_found(),
     };
+    // Extra safety: never expose content unless effective visibility is public.
+    if matches!(
+        editorial_store::effective_text_visibility(&state.db, &text.id).await,
+        Ok(Visibility::Private) | Err(_)
+    ) {
+        return not_found();
+    }
     let content = rev
         .as_ref()
         .map(|r| r.content_text.clone())

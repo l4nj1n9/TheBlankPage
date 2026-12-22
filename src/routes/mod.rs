@@ -546,4 +546,47 @@ mod tests {
             .unwrap();
         assert_eq!(perf_count, 0);
     }
+
+    #[tokio::test]
+    async fn public_text_hides_private_revision_even_when_text_public() {
+        let state = test_state().await;
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Public title",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        // ensure work public (auto-created as public from text)
+        assert_eq!(work.visibility.as_str(), "public");
+        // create a private revision; effective visibility should hide content
+        let _rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "secret",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Private),
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(!html.contains("secret"));
+        assert!(html.contains("No public revision available."));
+    }
 }
