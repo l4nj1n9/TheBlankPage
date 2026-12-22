@@ -1217,4 +1217,133 @@ mod tests {
             Err(status) => assert_eq!(status, "HTTP/1.1 403 Forbidden"),
         }
     }
+
+    #[tokio::test]
+    async fn subscribe_rejects_private_performance_and_is_rate_limited() {
+        let state = test_state().await;
+        let private = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let public = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let csrf = "csrf-test-token";
+        let post = |state: AppState, body: String| async move {
+            let app = test_router(state);
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        };
+
+        let res = post(
+            state.clone(),
+            format!(
+                "email=fan%40example.com&performance_id={}&csrf_token={csrf}",
+                private.id
+            ),
+        )
+        .await;
+        assert_eq!(res, StatusCode::NOT_FOUND);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+
+        for i in 0..4 {
+            let res = post(
+                state.clone(),
+                format!(
+                    "email=fan%40example.com&performance_id={}&csrf_token={csrf}",
+                    public.id
+                ),
+            )
+            .await;
+            let expected = if i < 3 {
+                StatusCode::SEE_OTHER
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(res, expected, "subscribe attempt {i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn push_subscribe_validates_input_and_rate_limits() {
+        let state = test_state().await;
+        let post = |state: AppState, body: serde_json::Value| async move {
+            let app = test_router(state);
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/push/subscribe")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        };
+        let valid =
+            serde_json::json!({"endpoint": "https://push.example/1", "p256dh": "k", "auth": "a"});
+        let res = post(
+            state.clone(),
+            serde_json::json!({"endpoint": "x".repeat(3000), "p256dh": "k", "auth": "a"}),
+        )
+        .await;
+        assert_eq!(res, StatusCode::BAD_REQUEST);
+        for i in 0..11 {
+            let res = post(state.clone(), valid.clone()).await;
+            let expected = if i < 10 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(res, expected, "push attempt {i}");
+        }
+    }
 }

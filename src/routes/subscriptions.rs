@@ -33,6 +33,31 @@ pub async fn subscribe(
         let t = s.trim().to_string();
         if t.is_empty() { None } else { Some(t) }
     });
+    // Do not allow subscribing to a private or unknown performance.
+    if let Some(pid) = &perf_id {
+        let visible = match crate::performance_store::get_performance(&state.db, pid).await {
+            Ok(Some(p)) => crate::performance_store::is_public_performance(&p),
+            _ => false,
+        };
+        if !visible {
+            return (StatusCode::NOT_FOUND, "not found").into_response();
+        }
+    }
+    if !state
+        .hub
+        .check_rate(
+            &format!("subscribe:{}", email),
+            3,
+            std::time::Duration::from_secs(15 * 60),
+        )
+        .await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many subscription requests. Try again later.",
+        )
+            .into_response();
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let token = crate::auth::generate_token();
     let now = time::OffsetDateTime::now_utc()
@@ -93,11 +118,32 @@ pub async fn push_subscribe(
     State(state): State<AppState>,
     axum::Json(form): axum::Json<PushSubscribeForm>,
 ) -> Response {
-    if form.endpoint.trim().is_empty()
-        || form.p256dh.trim().is_empty()
-        || form.auth.trim().is_empty()
+    let endpoint = form.endpoint.trim();
+    let p256dh = form.p256dh.trim();
+    let auth = form.auth.trim();
+    if endpoint.is_empty()
+        || endpoint.len() > 2048
+        || p256dh.is_empty()
+        || p256dh.len() > 256
+        || auth.is_empty()
+        || auth.len() > 256
     {
         return (StatusCode::BAD_REQUEST, "invalid subscription").into_response();
+    }
+    if !state
+        .hub
+        .check_rate(
+            &format!("push:{}", endpoint),
+            10,
+            std::time::Duration::from_secs(15 * 60),
+        )
+        .await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many push subscription requests.",
+        )
+            .into_response();
     }
     let id = uuid::Uuid::new_v4().to_string();
     let now = time::OffsetDateTime::now_utc()
@@ -106,7 +152,7 @@ pub async fn push_subscribe(
     let _ = sqlx::query(
         "INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, unsubscribed_at) VALUES (?1,?2,?3,?4,?5,NULL)
          ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, unsubscribed_at=NULL"
-    ).bind(id).bind(form.endpoint.trim()).bind(form.p256dh.trim()).bind(form.auth.trim()).bind(now)
+    ).bind(id).bind(endpoint).bind(p256dh).bind(auth).bind(now)
     .execute(&state.db).await;
     (StatusCode::OK, "ok").into_response()
 }
