@@ -285,20 +285,27 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
             to: PerformanceStatus::Completed,
         });
     }
-    // Emit editor.end marker.
-    let seq = crate::events::store::next_seq(pool, &perf.log_id)
+    // Emit editor.end marker (idempotent enough for retries: only if last isn't already end).
+    let last = crate::events::store::read_events(pool, &perf.log_id)
         .await
         .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
-    let end_event = crate::events::model::EventEnvelope {
-        event_id: uuid::Uuid::new_v4().to_string(),
-        schema_version: 2,
-        seq,
-        t_ms: 0,
-        client_ts_ms: None,
-        kind: crate::events::model::EventKind::EditorEnd,
-        payload: crate::events::model::EventPayload::EditorEnd,
-    };
-    let _ = crate::events::store::append_event(pool, &perf.log_id, &end_event).await;
+    let already_ended = matches!(
+        last.last().map(|e| &e.payload),
+        Some(crate::events::model::EventPayload::EditorEnd)
+    );
+    if !already_ended {
+        let seq = last.last().map(|e| e.seq + 1).unwrap_or(0);
+        let end_event = crate::events::model::EventEnvelope {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            schema_version: 2,
+            seq,
+            t_ms: 0,
+            client_ts_ms: None,
+            kind: crate::events::model::EventKind::EditorEnd,
+            payload: crate::events::model::EventPayload::EditorEnd,
+        };
+        let _ = crate::events::store::append_event(pool, &perf.log_id, &end_event).await;
+    }
 
     let final_text = compute_final_text(pool, &perf.log_id).await?;
 
@@ -484,7 +491,8 @@ pub async fn get_active_performance(
 pub async fn next_scheduled_performance(
     pool: &SqlitePool,
 ) -> Result<Option<Performance>, PerformanceError> {
-    let row = sqlx::query("SELECT * FROM performances WHERE status='scheduled' AND published=1 ORDER BY COALESCE(planned_start_at, created_at) ASC LIMIT 1")
+    // Public-facing selection; caller may still apply stricter policy.
+    let row = sqlx::query("SELECT * FROM performances WHERE status='scheduled' AND (published=1 OR visibility='public') ORDER BY COALESCE(planned_start_at, created_at) ASC LIMIT 1")
         .fetch_optional(pool).await?;
     match row {
         Some(r) => Ok(Some(row_to_performance(r)?)),
@@ -538,7 +546,7 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
     let now = now_rfc3339();
     // End performances whose planned end (start + duration) has passed and end_at_scheduled_time is set.
     let rows = sqlx::query(
-        "SELECT id, log_id, planned_start_at, planned_duration_seconds FROM performances
+        "SELECT id, planned_start_at, planned_duration_seconds FROM performances
          WHERE status='active' AND end_at_scheduled_time=1 AND planned_start_at IS NOT NULL AND planned_duration_seconds IS NOT NULL"
     )
     .fetch_all(pool)
@@ -548,7 +556,6 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
     for row in rows {
         use sqlx::Row;
         let id: String = row.get("id");
-        let log_id: String = row.get("log_id");
         let start: String = row.get("planned_start_at");
         let dur: i64 = row.get("planned_duration_seconds");
         let Ok(start_dt) = OffsetDateTime::parse(&start, &Rfc3339) else {
@@ -558,16 +565,16 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
         if now_dt < end_dt {
             continue;
         }
-        let final_text = compute_final_text(pool, &log_id).await.unwrap_or_default();
-        let res = sqlx::query(
-            "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'"
-        )
-        .bind(&now)
-        .bind(&final_text)
-        .bind(&id)
-        .execute(pool)
-        .await?;
-        count += res.rows_affected();
+        // Reuse normal end path so we emit editor.end, compute final text, and create
+        // a linked revision when needed.
+        match end_performance(pool, &id).await {
+            Ok(_) => count += 1,
+            Err(PerformanceError::InvalidTransition { .. })
+            | Err(PerformanceError::Conflict(_)) => {
+                // Likely raced with manual end; ignore.
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(count)
 }
