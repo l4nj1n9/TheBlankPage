@@ -303,6 +303,8 @@ pub async fn create_revision(
         .ok_or(EditorialError::NotFound)
 }
 
+/// Effective visibility of a text, taking its parent work and trash state into account.
+/// Deleted objects are treated as effectively private so they are never exposed publicly.
 pub async fn effective_text_visibility(
     pool: &SqlitePool,
     text_id: &str,
@@ -313,13 +315,19 @@ pub async fn effective_text_visibility(
     let work = get_work(pool, &text.work_id)
         .await?
         .ok_or(EditorialError::NotFound)?;
-    if work.visibility == Visibility::Private || text.visibility == Visibility::Private {
+    if work.deleted_at.is_some()
+        || text.deleted_at.is_some()
+        || work.visibility == Visibility::Private
+        || text.visibility == Visibility::Private
+    {
         Ok(Visibility::Private)
     } else {
         Ok(Visibility::Public)
     }
 }
 
+/// Effective visibility of a revision, taking its parent text/work and trash state into account.
+/// Deleted objects are treated as effectively private so they are never exposed publicly.
 pub async fn effective_revision_visibility(
     pool: &SqlitePool,
     revision_id: &str,
@@ -333,7 +341,10 @@ pub async fn effective_revision_visibility(
     let work = get_work(pool, &text.work_id)
         .await?
         .ok_or(EditorialError::NotFound)?;
-    if work.visibility == Visibility::Private
+    if work.deleted_at.is_some()
+        || text.deleted_at.is_some()
+        || rev.deleted_at.is_some()
+        || work.visibility == Visibility::Private
         || text.visibility == Visibility::Private
         || rev.visibility == Visibility::Private
     {
@@ -417,6 +428,30 @@ mod tests {
         .await
         .unwrap();
         // work private => text/rev effectively private even if own pref is public
+        assert_eq!(
+            effective_text_visibility(&pool, &text.id).await.unwrap(),
+            Visibility::Private
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &rev.id).await.unwrap(),
+            Visibility::Private
+        );
+    }
+
+    #[tokio::test]
+    async fn effective_visibility_hides_deleted_ancestors() {
+        let pool = test_pool().await;
+        let (work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Public)
+            .await
+            .unwrap();
+        let rev = create_revision(&pool, &text.id, "x", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_revision_visibility(&pool, &rev.id).await.unwrap(),
+            Visibility::Public
+        );
+        trash_work(&pool, &work.id).await.unwrap();
         assert_eq!(
             effective_text_visibility(&pool, &text.id).await.unwrap(),
             Visibility::Private
@@ -774,6 +809,36 @@ pub async fn get_public_text_with_current_revision(
         None => None,
     };
     Ok(Some((text, rev)))
+}
+
+/// Publicly visible revisions of a text in newest-first order.
+/// Publication is hierarchical: work, text, and revision must all be public and not deleted.
+/// Earlier public revisions remain public even when a newer private revision becomes current.
+pub async fn list_public_revisions_for_text(
+    pool: &SqlitePool,
+    text_id: &str,
+) -> Result<Vec<Revision>, EditorialError> {
+    if effective_text_visibility(pool, text_id).await? != Visibility::Public {
+        return Ok(vec![]);
+    }
+    let rows = sqlx::query(
+        "SELECT * FROM revisions WHERE text_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY created_at DESC",
+    )
+    .bind(text_id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_revision).collect()
+}
+
+/// Fetch a specific revision only if the full work/text/revision hierarchy is public.
+pub async fn get_public_revision(
+    pool: &SqlitePool,
+    revision_id: &str,
+) -> Result<Option<Revision>, EditorialError> {
+    if effective_revision_visibility(pool, revision_id).await? != Visibility::Public {
+        return Ok(None);
+    }
+    get_revision(pool, revision_id).await
 }
 
 pub async fn list_trashed_works(pool: &SqlitePool) -> Result<Vec<Work>, EditorialError> {
