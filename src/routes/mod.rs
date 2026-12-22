@@ -1547,4 +1547,118 @@ mod tests {
         assert!(!body.contains("Private perf"));
         assert!(body.contains(&format!("/performances/{}", public.id)));
     }
+
+    #[tokio::test]
+    async fn purge_text_and_revision_routes_require_trash_state() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "hello",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // cannot purge live revision
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/revisions/{}/purge", rev.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // trash + purge revision
+        crate::editorial_store::trash_revision(&state.db, &rev.id)
+            .await
+            .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/revisions/{}/purge", rev.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let rev_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM revisions")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(rev_count, 0);
+
+        // cannot purge live text
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/purge", text.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        crate::editorial_store::trash_text(&state.db, &text.id)
+            .await
+            .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/purge", text.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let text_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(text_count, 0);
+    }
 }
