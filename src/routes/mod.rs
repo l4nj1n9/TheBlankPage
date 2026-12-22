@@ -1200,4 +1200,21 @@ mod tests {
         assert_eq!(live["type"], "event");
         assert_eq!(live["event"]["payload"]["text"], " world");
     }
+
+    #[tokio::test]
+    async fn ws_rejects_cross_origin_handshake() {
+        let state = ws_harness::test_state().await;
+        let port = ws_harness::spawn_server(state).await;
+        let res = ws_harness::WsClient::connect_with_headers(
+            port,
+            "live",
+            None,
+            Some(("Origin", "https://evil.example")),
+        )
+        .await;
+        match res {
+            Ok(_) => panic!("cross-origin handshake should be rejected"),
+            Err(status) => assert_eq!(status, "HTTP/1.1 403 Forbidden"),
+        }
+    }
 }

@@ -43,6 +43,18 @@ pub struct WsClient {
 
 impl WsClient {
     pub async fn connect(port: u16, log_id: &str, cookie: Option<&str>) -> Self {
+        Self::connect_with_headers(port, log_id, cookie, None)
+            .await
+            .unwrap()
+    }
+
+    /// Returns `Err(status_line)` when the server rejects the upgrade.
+    pub async fn connect_with_headers(
+        port: u16,
+        log_id: &str,
+        cookie: Option<&str>,
+        extra_header: Option<(&str, &str)>,
+    ) -> Result<Self, String> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut req = format!(
             "GET /ws/live?log_id={log_id} HTTP/1.1\r\n\
@@ -55,6 +67,9 @@ impl WsClient {
         if let Some(cookie) = cookie {
             req.push_str(&format!("Cookie: {cookie}\r\n"));
         }
+        if let Some((name, value)) = extra_header {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
         req.push_str("\r\n");
         stream.write_all(req.as_bytes()).await.unwrap();
 
@@ -66,8 +81,11 @@ impl WsClient {
             response.push(byte[0]);
         }
         let head = String::from_utf8_lossy(&response);
-        assert!(head.starts_with("HTTP/1.1 101"), "handshake failed: {head}");
-        Self { stream }
+        let status = head.lines().next().unwrap_or_default().to_string();
+        if !head.starts_with("HTTP/1.1 101") {
+            return Err(status);
+        }
+        Ok(Self { stream })
     }
 
     pub async fn send_text(&mut self, text: &str) {

@@ -170,12 +170,38 @@ enum ServerMsg {
     HelloAck { last_seq: i64 },
 }
 
+/// Reject cross-site WebSocket handshakes (CSWSH) when an `Origin` header is present.
+/// Non-browser clients without `Origin` are allowed.
+fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::header;
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let origin_authority = origin
+        .split("://")
+        .nth(1)
+        .unwrap_or_default()
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    if origin_authority.is_empty() {
+        return false;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    origin_authority.eq_ignore_ascii_case(host)
+}
+
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
+    if !origin_allowed(&headers) {
+        return (axum::http::StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
     let token = crate::auth::cookie_value(&headers);
     ws.on_upgrade(move |socket| handle_socket(socket, state, query.log_id, token))
 }
@@ -521,5 +547,19 @@ mod tests {
         assert!(hub.check_rate("b", 3, window).await);
         hub.clear_login_rate("a").await;
         assert!(hub.check_rate("a", 3, window).await);
+    }
+
+    #[test]
+    fn origin_check_allows_same_origin_and_rejects_cross_origin() {
+        use axum::http::HeaderMap;
+        let mut h = HeaderMap::new();
+        h.insert("host", "example.com:3000".parse().unwrap());
+        assert!(origin_allowed(&h));
+        h.insert("origin", "https://example.com:3000".parse().unwrap());
+        assert!(origin_allowed(&h));
+        h.insert("origin", "https://evil.example".parse().unwrap());
+        assert!(!origin_allowed(&h));
+        h.insert("origin", "null".parse().unwrap());
+        assert!(!origin_allowed(&h));
     }
 }
