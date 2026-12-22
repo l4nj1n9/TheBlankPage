@@ -647,7 +647,7 @@ pub async fn performances_page(State(state): State<AppState>) -> Response {
     };
     let items = perfs
         .into_iter()
-        .filter(|p| p.published || p.visibility == "public")
+        .filter(performance_store::is_public_performance)
         .map(|p| PerformanceListItem {
             id: p.id,
             title: p.title,
