@@ -8,19 +8,19 @@
 <section class="form-card">
   <h2>Trashed works</h2>
   {% if works.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for w in works %}<li>{{ w.title }} <form method="post" action="/author/works/{{ w.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form></li>{% endfor %}</ul>
+  <ul>{% for w in works %}<li>{{ w.title }} <form method="post" action="/author/works/{{ w.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/works/{{ w.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Trashed texts</h2>
   {% if texts.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for t in texts %}<li>{{ t.title }} (work {{ t.work_id }}) <form method="post" action="/author/texts/{{ t.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form></li>{% endfor %}</ul>
+  <ul>{% for t in texts %}<li>{{ t.title }} (work {{ t.work_id }}) <form method="post" action="/author/texts/{{ t.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/texts/{{ t.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Trashed revisions</h2>
   {% if revisions.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for r in revisions %}<li>{{ r.created_at }} (text {{ r.text_id }}) <form method="post" action="/author/revisions/{{ r.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form></li>{% endfor %}</ul>
+  <ul>{% for r in revisions %}<li>{{ r.created_at }} (text {{ r.text_id }}) <form method="post" action="/author/revisions/{{ r.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/revisions/{{ r.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">

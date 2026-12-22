@@ -54,6 +54,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
         )
         .route("/author/works/{id}/trash", post(editorial::trash_work))
         .route("/author/works/{id}/restore", post(editorial::restore_work))
+        .route(
+            "/author/works/{id}/purge",
+            post(editorial::purge_work_route),
+        )
         .route("/author/texts/{id}", get(editorial::text_page))
         .route(
             "/author/texts/{id}/revisions",
@@ -82,8 +86,16 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(editorial::restore_text_route),
         )
         .route(
+            "/author/texts/{id}/purge",
+            post(editorial::purge_text_route),
+        )
+        .route(
             "/author/revisions/{id}/restore",
             post(editorial::restore_revision_route),
+        )
+        .route(
+            "/author/revisions/{id}/purge",
+            post(editorial::purge_revision_route),
         )
         .route(
             "/author/revisions/{id}/copy-as-current",
@@ -1345,5 +1357,119 @@ mod tests {
             };
             assert_eq!(res, expected, "push attempt {i}");
         }
+    }
+
+    #[tokio::test]
+    async fn purge_trashed_work_requires_auth_and_removes_only_trashed() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "hello",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_work(&state.db, &work.id)
+            .await
+            .unwrap();
+
+        // unauth -> redirect
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/works/{}/purge", work.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("csrf_token=x"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        // authed + csrf -> purged
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/works/{}/purge", work.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let text_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let rev_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM revisions")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!((work_count, text_count, rev_count), (0, 0, 0));
+
+        // cannot purge non-trashed item
+        let (work2, _text2) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Live",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/works/{}/purge", work2.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let work2_exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works WHERE id=?1")
+            .bind(&work2.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(work2_exists, 1);
     }
 }

@@ -886,6 +886,60 @@ pub async fn restore_revision_route(
     }
 }
 
+pub async fn purge_work_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::purge_work(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+pub async fn purge_text_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::purge_text(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+pub async fn purge_revision_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<CsrfOnly>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::purge_revision(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => bad(e),
+    }
+}
+
 pub async fn copy_revision_as_current_route(
     State(state): State<AppState>,
     headers: HeaderMap,

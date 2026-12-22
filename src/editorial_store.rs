@@ -734,6 +734,75 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     Ok(())
 }
 
+/// Permanently delete a trashed work and any trashed descendants it owns.
+pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM works WHERE id=?1 AND deleted_at IS NOT NULL")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(EditorialError::NotFound);
+    }
+    // Delete children first to satisfy FK constraints.
+    sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL AND text_id IN (SELECT id FROM texts WHERE work_id=?1)")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query("DELETE FROM works WHERE id=?1 AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Permanently delete a trashed text and its trashed revisions.
+pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM texts WHERE id=?1 AND deleted_at IS NOT NULL")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(EditorialError::NotFound);
+    }
+    sqlx::query("DELETE FROM revisions WHERE text_id=?1 AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query("DELETE FROM texts WHERE id=?1 AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Permanently delete a trashed revision.
+pub async fn purge_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let res = sqlx::query("DELETE FROM revisions WHERE id=?1 AND deleted_at IS NOT NULL")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    Ok(())
+}
+
 /// Copy an existing revision's content into a new current manual revision.
 /// This is the safe "restore old revision" path (creates history, no deletion).
 pub async fn copy_revision_as_new_current(
