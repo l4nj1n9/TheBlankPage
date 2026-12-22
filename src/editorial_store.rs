@@ -539,11 +539,9 @@ pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     }
     // mark texts not already deleted
     sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=?2, updated_at=?1 WHERE work_id=?3 AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
-    // mark revisions for texts in work (including ones just marked and ones already marked? no - only those not deleted)
-    // We need to mark revisions/performances belonging to those texts that were not already deleted.
-    // For simplicity: mark any revision/performance under texts of this work that is not deleted.
+    // mark revisions under texts of this work that are not deleted.
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE performances SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
+    // Performances have their own trash lifecycle (status/trashed_at); do not touch them here.
     tx.commit().await?;
     Ok(())
 }
@@ -558,7 +556,7 @@ pub async fn restore_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
     // restore descendants deleted by this work only
     sqlx::query("UPDATE texts SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE work_id=?2 AND deleted_by_parent_id=?2").bind(&now).bind(id).execute(&mut *tx).await?;
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE performances SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    // Performances are not editorial-trash children; their lifecycle is separate.
     tx.commit().await?;
     Ok(())
 }
@@ -571,7 +569,7 @@ pub async fn trash_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
         return Err(EditorialError::NotFound);
     }
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE performances SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    // Performances have their own trash lifecycle (status/trashed_at); do not touch them here.
     tx.commit().await?;
     Ok(())
 }
@@ -592,7 +590,7 @@ pub async fn restore_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
         return Err(EditorialError::NotFound);
     }
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE performances SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    // Performances are not editorial-trash children; their lifecycle is separate.
     tx.commit().await?;
     Ok(())
 }
@@ -687,11 +685,8 @@ pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), Editori
 
 pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
-    // Delete revisions/performances first (they may reference texts/works via parent id strings)
+    // Delete trashed editorial objects. Performances have a separate lifecycle.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM performances WHERE deleted_at IS NOT NULL")
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM texts WHERE deleted_at IS NOT NULL")
