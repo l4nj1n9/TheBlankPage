@@ -176,6 +176,9 @@ pub fn router(config: &Config, state: AppState) -> Router {
 }
 
 #[cfg(test)]
+mod ws_harness;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
@@ -1084,5 +1087,117 @@ mod tests {
             };
             assert_eq!(res.status(), expected, "attempt {i}");
         }
+    }
+
+    #[tokio::test]
+    async fn ws_spectator_cannot_join_private_log() {
+        let state = ws_harness::test_state().await;
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let port = ws_harness::spawn_server(state).await;
+
+        let mut spectator = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spectator
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = spectator.recv_json().await;
+        assert_eq!(msg["type"], "error");
+        assert_eq!(msg["message"], "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn ws_author_events_reach_public_spectator_via_catchup_and_live() {
+        let state = ws_harness::test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        let port = ws_harness::spawn_server(state).await;
+        let cookie = format!("tbp_author={token}");
+
+        let mut author = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        author
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        assert_eq!(author.recv_json().await["type"], "hello_ack");
+
+        author
+            .send_text(r#"{"type":"author_event","payload":{"type":"text_insert","pos":0,"text":"hello"}}"#)
+            .await;
+        let first_ack = author.recv_json().await;
+        assert_eq!(first_ack["type"], "ack");
+        // seq 0 is editor.start emitted when the performance became active
+        assert_eq!(first_ack["seq"], 1);
+
+        // Spectator catches up from DB.
+        let mut spectator = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spectator
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let mut caught_text = String::new();
+        while caught_text != "hello" {
+            let msg = spectator.recv_json().await;
+            assert_eq!(msg["type"], "event");
+            caught_text = msg["event"]["payload"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+        }
+
+        // Subsequent author event is broadcast live to spectator.
+        author
+            .send_text(r#"{"type":"author_event","payload":{"type":"text_insert","pos":5,"text":" world"}}"#)
+            .await;
+        assert_eq!(author.recv_json().await["type"], "ack");
+        let live = spectator.recv_json().await;
+        assert_eq!(live["type"], "event");
+        assert_eq!(live["event"]["payload"]["text"], " world");
     }
 }
