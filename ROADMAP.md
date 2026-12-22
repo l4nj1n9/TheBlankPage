@@ -37,7 +37,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] Step 2 (partial): event envelope v2 (`event_id`, `schema_version`, `seq`, `t_ms` server timestamp, optional `client_ts_ms`), idempotent insert by `(log_id,event_id)`, event types extended (`text_paste`, `history_undo/redo`, `editor_start/end`) in contract + state/replay handling, snapshots table + periodic save every 50 events; snapshot read/seek used for final-text recompute and exposed via log/performance snapshot+events APIs; replay JS bootstraps from snapshot. **DB reset required** after migration rewrites/additions. TODO: deeper undo/redo semantic capture (current: markers + text diffs = deterministic text replay).
 - [x] Step 3 (partial): WS author role checks auth token; JS naming cleaned up a bit (`performanceStatus`, removed fake local `session_start`), rebuilt assets. More contract/UX cleanup still needed.
 - [x] Step 4 (minimal): single-author setup/login/logout, DB session cookie, author routes guarded, WS author role guarded. CSRF double-submit token added for login/setup, logout (POST), and author POST actions. Password reset by email (SMTP-configured), in-memory rate limiting (login + password reset, bounded/pruned), and `COOKIE_SECURE` env flag added. **Missing (spec):** durable rate-limit storage, first-run setup lock hardening, broader security audit.
-- [x] Tests (A1 baseline): transitions/idempotency, auth/CSRF/token-validation, and route-level guard tests (unauth redirect + CSRF 403). Added visibility enforcement for WS spectators and log/performance APIs, a deterministic replay harness (`src/events/replay_harness.rs`) covering strict/best-effort/DB catchup/snapshot-assisted replay, and rate-limit tests. Full WS integration harness still pending.
+- [x] Tests (A1 baseline): transitions/idempotency, auth/CSRF/token-validation, and route-level guard tests (unauth redirect + CSRF 403). Added visibility enforcement for WS spectators and log/performance APIs, a deterministic replay harness (`src/events/replay_harness.rs`) covering strict/best-effort/DB catchup/snapshot-assisted replay, a real WebSocket integration harness (`src/routes/ws_harness.rs`) covering handshake, private-log rejection, author events, spectator catchup and live broadcast, and rate-limit tests.
 
 ### New editorial model milestones (active)
 
@@ -86,7 +86,7 @@ Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNB
 ## 7. Suggested next step
 
 Continue in small tested commits:
-1. **A1/M7 hardening:** durable rate-limit storage, first-run setup lock hardening, full WS integration harness (real upgrade + role reuse + catchup).
+1. **A1/M7 hardening:** durable rate-limit storage, first-run setup lock hardening, broader security/CSRF/WS audit (role reuse, origin checks).
 2. **M2/M3 editor+live fidelity:** capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
 3. **E4-E6 completeness:** public navigation across work/text/revision/performance, independent deletion/restoration and permanent-purge UI, exhaustive visibility checks on remaining surfaces.
 4. **Public/live UX:** waiting/countdown/live public page states, spectator position persistence, richer stats/dashboard and accessibility pass.
