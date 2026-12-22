@@ -374,6 +374,21 @@ pub async fn forgot_password_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
+    if !state
+        .hub
+        .check_rate(
+            &format!("forgot:{}", form.username.trim().to_lowercase()),
+            5,
+            std::time::Duration::from_secs(15 * 60),
+        )
+        .await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many password reset requests. Try again later.",
+        )
+            .into_response();
+    }
     let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
     let mut h = HeaderMap::new();
     h.insert(

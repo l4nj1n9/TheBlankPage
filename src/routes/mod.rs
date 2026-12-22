@@ -1055,4 +1055,34 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn forgot_password_is_rate_limited() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        for i in 0..6 {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/forgot-password")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_csrf={csrf}"))
+                        .body(Body::from(format!("username=alice&csrf_token={csrf}")))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let expected = if i < 5 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(res.status(), expected, "attempt {i}");
+        }
+    }
 }

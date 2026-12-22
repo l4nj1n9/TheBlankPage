@@ -38,18 +38,27 @@ impl LiveHub {
         }
     }
 
-    pub async fn check_login_rate(&self, key: &str) -> bool {
+    pub async fn check_rate(&self, key: &str, max: u32, window: std::time::Duration) -> bool {
         let mut m = self.login_attempts.lock().await;
         let now = Instant::now();
+        // Bound memory usage by pruning expired buckets.
+        if m.len() > 1024 {
+            m.retain(|_, (_, started)| now.duration_since(*started) <= window);
+        }
         let entry = m.entry(key.to_string()).or_insert((0, now));
-        if now.duration_since(entry.1) > std::time::Duration::from_secs(15 * 60) {
+        if now.duration_since(entry.1) > window {
             *entry = (0, now);
         }
-        if entry.0 >= 10 {
+        if entry.0 >= max {
             return false;
         }
         entry.0 += 1;
         true
+    }
+
+    pub async fn check_login_rate(&self, key: &str) -> bool {
+        self.check_rate(key, 10, std::time::Duration::from_secs(15 * 60))
+            .await
     }
 
     pub async fn clear_login_rate(&self, key: &str) {
@@ -495,4 +504,22 @@ async fn send_json(
 ) -> Result<(), ()> {
     let json = serde_json::to_string(msg).map_err(|_| ())?;
     tx.send(Message::Text(json.into())).await.map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rate_limiter_enforces_max_and_separates_keys() {
+        let hub = LiveHub::new();
+        let window = std::time::Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(hub.check_rate("a", 3, window).await);
+        }
+        assert!(!hub.check_rate("a", 3, window).await);
+        assert!(hub.check_rate("b", 3, window).await);
+        hub.clear_login_rate("a").await;
+        assert!(hub.check_rate("a", 3, window).await);
+    }
 }
