@@ -206,7 +206,33 @@ async fn handle_socket(
     };
 
     match role.as_str() {
-        "spectator" => run_spectator(ws_tx, ws_rx, state, log_id, last_seq).await,
+        "spectator" => {
+            let authorized =
+                match crate::performance_store::get_performance_by_log_id(&state.db, &log_id).await
+                {
+                    Ok(Some(perf)) => crate::performance_store::can_view_performance(
+                        &state.db,
+                        &perf,
+                        auth_token.as_deref(),
+                    )
+                    .await
+                    .unwrap_or(false),
+                    // Unknown logs are not publicly joinable.
+                    Ok(None) => false,
+                    Err(_) => false,
+                };
+            if !authorized {
+                let _ = send_json(
+                    &mut ws_tx,
+                    &ServerMsg::Error {
+                        message: "unauthorized".into(),
+                    },
+                )
+                .await;
+                return;
+            }
+            run_spectator(ws_tx, ws_rx, state, log_id, last_seq).await
+        }
         "author" => {
             let ok = match auth_token.as_deref() {
                 Some(t) => matches!(

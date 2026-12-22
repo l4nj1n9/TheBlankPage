@@ -5,7 +5,7 @@ use crate::performance_store;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
@@ -483,12 +483,31 @@ pub async fn restore_performance(
     }
 }
 
-pub async fn performance_api(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match performance_store::get_performance(&state.db, &id).await {
-        Ok(Some(p)) => axum::Json(p).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "not found").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+async fn can_view_api_performance(
+    state: &AppState,
+    perf: &crate::performance::Performance,
+    headers: &HeaderMap,
+) -> bool {
+    let token = crate::auth::cookie_value(headers);
+    performance_store::can_view_performance(&state.db, perf, token.as_deref())
+        .await
+        .unwrap_or(false)
+}
+
+pub async fn performance_api(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    if !can_view_api_performance(&state, &perf, &headers).await {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
     }
+    axum::Json(perf).into_response()
 }
 
 #[derive(Deserialize)]
@@ -500,12 +519,16 @@ pub async fn performance_events_api(
     State(state): State<AppState>,
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<EventsQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let perf = match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => p,
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    if !can_view_api_performance(&state, &perf, &headers).await {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     let events = if let Some(from) = q.from_seq {
         crate::events::store::read_events_from(&state.db, &perf.log_id, from).await
     } else {
@@ -520,12 +543,16 @@ pub async fn performance_events_api(
 pub async fn performance_snapshot_api(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let perf = match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => p,
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    if !can_view_api_performance(&state, &perf, &headers).await {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     match crate::events::store::latest_snapshot(&state.db, &perf.log_id).await {
         Ok(Some((seq, text))) => {
             axum::Json(serde_json::json!({"log_id": perf.log_id, "seq": seq, "text": text}))
@@ -536,11 +563,34 @@ pub async fn performance_snapshot_api(
     }
 }
 
+async fn resolve_viewable_log(
+    state: &AppState,
+    log_id: &str,
+    headers: &HeaderMap,
+) -> Option<crate::performance::Performance> {
+    let perf = performance_store::get_performance_by_log_id(&state.db, log_id)
+        .await
+        .ok()
+        .flatten()?;
+    if can_view_api_performance(state, &perf, headers).await {
+        Some(perf)
+    } else {
+        None
+    }
+}
+
 pub async fn log_events_api(
     State(state): State<AppState>,
     Path(log_id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<EventsQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if resolve_viewable_log(&state, &log_id, &headers)
+        .await
+        .is_none()
+    {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     let events = if let Some(from) = q.from_seq {
         crate::events::store::read_events_from(&state.db, &log_id, from).await
     } else {
@@ -555,7 +605,14 @@ pub async fn log_events_api(
 pub async fn log_snapshot_api(
     State(state): State<AppState>,
     Path(log_id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if resolve_viewable_log(&state, &log_id, &headers)
+        .await
+        .is_none()
+    {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
     match crate::events::store::latest_snapshot(&state.db, &log_id).await {
         Ok(Some((seq, text))) => {
             axum::Json(serde_json::json!({"log_id": log_id, "seq": seq, "text": text}))
@@ -691,9 +748,7 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if perf.status == crate::performance::PerformanceStatus::Trashed
-        || !(perf.published || perf.visibility == "public")
-    {
+    if !performance_store::is_public_performance(&perf) {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let target = match (perf.target_kind, perf.target_value) {
@@ -808,9 +863,7 @@ pub async fn performance_text_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if perf.status == crate::performance::PerformanceStatus::Trashed
-        || !(perf.published || perf.visibility == "public")
-    {
+    if !performance_store::is_public_performance(&perf) {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let stored: Option<String> =

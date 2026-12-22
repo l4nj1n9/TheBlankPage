@@ -181,6 +181,30 @@ pub async fn get_performance_by_log_id(
     }
 }
 
+/// Whether a performance's public/replay surfaces may be viewed anonymously.
+pub fn is_public_performance(p: &Performance) -> bool {
+    p.status != PerformanceStatus::Trashed && (p.published || p.visibility == "public")
+}
+
+/// Whether the given viewer may read a performance's log/API/WS replay.
+/// Public performances are readable by anyone; private ones require an active author session.
+pub async fn can_view_performance(
+    pool: &SqlitePool,
+    p: &Performance,
+    auth_token: Option<&str>,
+) -> Result<bool, PerformanceError> {
+    if is_public_performance(p) {
+        return Ok(true);
+    }
+    if let Some(token) = auth_token {
+        return Ok(crate::auth::user_from_token(pool, token)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?
+            .is_some());
+    }
+    Ok(false)
+}
+
 pub async fn list_performances(pool: &SqlitePool) -> Result<Vec<Performance>, PerformanceError> {
     let rows = sqlx::query("SELECT * FROM performances ORDER BY created_at DESC")
         .fetch_all(pool)
