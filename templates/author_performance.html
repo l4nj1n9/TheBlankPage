@@ -16,6 +16,7 @@
       <div class="editor-meta" aria-label="Performance">
         <span><strong>{{ title }}</strong></span>
         <span>Status: <strong id="session-status">{{ status }}</strong></span>
+        <span>Visibility: <strong>{{ performance_visibility }}</strong></span>
         <span>Published: <strong>{{ published }}</strong></span>
         {% if !text_id.is_empty() %}<span>Text: <a href="/author/texts/{{ text_id }}">{{ text_title }}</a></span>{% endif %}
         <span id="timer" class="muted"></span>
@@ -48,7 +49,11 @@
         {% if status == "trashed" %}
         <form method="post" action="/author/performances/{{ performance_id }}/purge" style="display:inline" onsubmit="return confirm('Permanently delete this performance and its event log?');"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Delete permanently</button></form>
         {% endif %}
+        {% if is_public %}
         <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
+        {% else %}
+        <a class="muted" href="/performances/{{ performance_id }}">Preview page (private)</a>
+        {% endif %}
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         {% if text_id != "" %}<a class="muted" href="/author/texts/{{ text_id }}">Linked text</a>{% endif %}

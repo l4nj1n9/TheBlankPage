@@ -273,6 +273,7 @@ struct AuthorPerformanceTemplate {
     title: String,
     status: String,
     published: String,
+    performance_visibility: String,
     log_id: String,
     text_id: String,
     text_title: String,
@@ -282,6 +283,7 @@ struct AuthorPerformanceTemplate {
     end_at_scheduled_time: String,
     show_spectator_count: String,
     parent_deleted: bool,
+    is_public: bool,
     csrf_token: String,
 }
 
@@ -306,6 +308,7 @@ pub async fn author_performance_page(
     } else {
         (String::new(), String::new())
     };
+    let is_public = crate::performance_store::is_public_performance(&perf);
     let tpl = AuthorPerformanceTemplate {
         performance_id: perf.id,
         title: perf.title,
@@ -315,6 +318,7 @@ pub async fn author_performance_page(
         } else {
             "no".into()
         },
+        performance_visibility: perf.visibility.clone(),
         log_id: perf.log_id,
         text_id,
         text_title,
@@ -335,6 +339,7 @@ pub async fn author_performance_page(
             "false".into()
         },
         parent_deleted: perf.deleted_by_parent_id.is_some(),
+        is_public,
         csrf_token: crate::auth::csrf_from_cookie(&headers)
             .unwrap_or_else(crate::auth::generate_csrf_token),
     };
