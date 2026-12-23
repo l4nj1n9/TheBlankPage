@@ -947,6 +947,7 @@ pub async fn performance_text_page(
 pub struct AuthorPerfListItem {
     pub id: String,
     pub title: String,
+    pub text_title: String,
     pub date: String,
     pub time: String,
     pub status: String,
@@ -987,22 +988,33 @@ pub async fn author_upcoming_performances_page(
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let mut items: Vec<AuthorPerfListItem> = perfs
+    let mut items: Vec<AuthorPerfListItem> = Vec::new();
+    for p in perfs
         .into_iter()
         .filter(|p| matches!(p.status.as_str(), "draft" | "scheduled" | "active"))
-        .map(|p| {
-            let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
-            let (date, time) = split_dt(&p.planned_start_at);
-            AuthorPerfListItem {
-                id: p.id,
-                title: p.title,
-                date,
-                time,
-                status: p.status.as_str().to_string(),
-                planned_start_at,
-            }
-        })
-        .collect();
+    {
+        let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
+        let (date, time) = split_dt(&p.planned_start_at);
+        let text_title = if let Some(tid) = p.text_id.as_deref() {
+            crate::editorial_store::get_text(&state.db, tid)
+                .await
+                .ok()
+                .flatten()
+                .map(|t| t.title)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        items.push(AuthorPerfListItem {
+            id: p.id,
+            title: p.title,
+            text_title,
+            date,
+            time,
+            status: p.status.as_str().to_string(),
+            planned_start_at,
+        });
+    }
     items.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
     let mut h = axum::http::HeaderMap::new();
     h.insert(
@@ -1039,22 +1051,33 @@ pub async fn author_past_performances_page(
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let mut items: Vec<AuthorPerfListItem> = perfs
+    let mut items: Vec<AuthorPerfListItem> = Vec::new();
+    for p in perfs
         .into_iter()
         .filter(|p| matches!(p.status.as_str(), "completed" | "cancelled" | "trashed"))
-        .map(|p| {
-            let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
-            let (date, time) = split_dt(&p.actual_ended_at.clone().or(p.planned_start_at.clone()));
-            AuthorPerfListItem {
-                id: p.id,
-                title: p.title,
-                date,
-                time,
-                status: p.status.as_str().to_string(),
-                planned_start_at,
-            }
-        })
-        .collect();
+    {
+        let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
+        let (date, time) = split_dt(&p.actual_ended_at.clone().or(p.planned_start_at.clone()));
+        let text_title = if let Some(tid) = p.text_id.as_deref() {
+            crate::editorial_store::get_text(&state.db, tid)
+                .await
+                .ok()
+                .flatten()
+                .map(|t| t.title)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        items.push(AuthorPerfListItem {
+            id: p.id,
+            title: p.title,
+            text_title,
+            date,
+            time,
+            status: p.status.as_str().to_string(),
+            planned_start_at,
+        });
+    }
     items.sort_by(|a, b| b.date.cmp(&a.date).then(b.time.cmp(&a.time)));
     let mut h = axum::http::HeaderMap::new();
     h.insert(
