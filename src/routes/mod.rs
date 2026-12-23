@@ -1862,6 +1862,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn purge_performance_requires_trashed_status() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/purge", perf.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        let perf_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE id=?1")
+            .bind(&perf.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(perf_count, 1);
+    }
+
+    #[tokio::test]
     async fn private_performance_endpoints_require_author_session() {
         let state = test_state().await;
         let perf = crate::performance_store::create_performance(
