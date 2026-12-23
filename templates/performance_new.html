@@ -23,9 +23,9 @@
     <div class="field">
       <label for="text_id">Linked text</label>
       <select id="text_id" name="text_id">
-        <option value="">Create a new text automatically</option>
+        <option value="" {% if selected_text_id.is_empty() %}selected{% endif %}>Create a new text automatically</option>
         {% for t in texts %}
-        <option value="{{ t.id }}">{{ t.label }}</option>
+        <option value="{{ t.id }}" {% if t.selected %}selected{% endif %}>{{ t.label }}</option>
         {% endfor %}
       </select>
       <p class="help">A performance concerns one text. You can link an existing text or let the platform create one.</p>

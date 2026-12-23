@@ -4,7 +4,7 @@ use crate::performance::{CreatePerformanceInput, TargetKind};
 use crate::performance_store;
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde::Deserialize;
 struct NewPerformanceTemplate {
     title: &'static str,
     texts: Vec<TextOption>,
+    selected_text_id: String,
     csrf_token: String,
     show_repo_link: bool,
 }
@@ -21,10 +22,17 @@ struct NewPerformanceTemplate {
 struct TextOption {
     id: String,
     label: String,
+    selected: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewPerformanceQuery {
+    pub text_id: Option<String>,
 }
 
 pub async fn new_performance_page(
     State(state): State<AppState>,
+    Query(query): Query<NewPerformanceQuery>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
@@ -34,6 +42,7 @@ pub async fn new_performance_page(
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
 
     // Text picker (E2): allow linking to an existing text, or auto-create.
+    let selected_text_id = query.text_id.unwrap_or_default();
     let mut texts = Vec::new();
     if let Ok(works) = crate::editorial_store::list_works(&state.db, false).await {
         for w in works {
@@ -42,6 +51,7 @@ pub async fn new_performance_page(
             {
                 for t in ts {
                     texts.push(TextOption {
+                        selected: t.id == selected_text_id,
                         id: t.id,
                         label: format!("{} / {}", w.title, t.title),
                     });
@@ -61,6 +71,7 @@ pub async fn new_performance_page(
             NewPerformanceTemplate {
                 title: "New performance",
                 texts,
+                selected_text_id,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }

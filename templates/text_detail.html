@@ -40,11 +40,14 @@
 
 <section class="form-card">
   <h2>Performances</h2>
-  <form method="post" action="/author/texts/{{ text_id }}/start-performance" style="margin-bottom:.75rem;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <input type="hidden" name="visibility" value="private" />
-    <button type="submit" class="btn-primary">Start performance for this text</button>
-  </form>
+  <div style="display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin-bottom:.75rem;">
+    <form method="post" action="/author/texts/{{ text_id }}/start-performance" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="visibility" value="private" />
+      <button type="submit" class="btn-primary">Start performance now</button>
+    </form>
+    <a class="btn-secondary" href="/performances/new?text_id={{ text_id }}">Schedule or configure performance</a>
+  </div>
   {% if performances.is_empty() %}
   <p class="muted">No performances for this text yet.</p>
   {% else %}
