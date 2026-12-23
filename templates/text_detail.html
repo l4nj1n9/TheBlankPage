@@ -4,9 +4,19 @@
 <section class="hero">
   <p class="eyebrow">Text</p>
   <h1>{{ text_title }}</h1>
-  <p class="muted">Visibility: {{ text_visibility }} · <a href="/author/works/{{ work_id }}">Back to work</a></p>
+  <p class="muted">Visibility: {{ text_visibility }}{% if is_trashed %} · <strong>Trashed</strong>{% endif %} · <a href="/author/works/{{ work_id }}">Back to work</a></p>
 </section>
 
+{% if is_trashed %}
+<section class="form-card">
+  <h2>Trashed</h2>
+  <p class="muted">This text is in the trash. Restore it to edit or start performances.</p>
+  <form method="post" action="/author/texts/{{ text_id }}/restore" style="margin-top:.75rem;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-primary">Restore text</button>
+  </form>
+</section>
+{% else %}
 <section class="form-card">
   <h2>Text visibility</h2>
   <form method="post" action="/author/texts/{{ text_id }}/visibility" class="form-stack">
@@ -20,7 +30,9 @@
     <div class="form-actions"><button type="submit" class="btn-secondary">Update visibility</button></div>
   </form>
 </section>
+{% endif %}
 
+{% if !is_trashed %}
 <section class="form-card">
   <h2>Edit (outside performance)</h2>
   <p class="muted">Saving creates a new revision. No performance event log is recorded.</p>
@@ -37,9 +49,11 @@
     <div class="form-actions"><button type="submit" class="btn-primary">Save as new revision</button></div>
   </form>
 </section>
+{% endif %}
 
 <section class="form-card">
   <h2>Performances</h2>
+  {% if !is_trashed %}
   <div style="display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin-bottom:.75rem;">
     <form method="post" action="/author/texts/{{ text_id }}/start-performance" style="display:inline;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -48,6 +62,7 @@
     </form>
     <a class="btn-secondary" href="/performances/new?text_id={{ text_id }}">Schedule or configure performance</a>
   </div>
+  {% endif %}
   {% if performances.is_empty() %}
   <p class="muted">No performances for this text yet.</p>
   {% else %}
@@ -75,6 +90,7 @@
         <td style="padding:.4rem;">{% if r.is_current %}yes{% else %}no{% endif %}</td>
         <td style="padding:.4rem;">{{ r.content_len }}</td>
         <td style="padding:.4rem; display:flex; gap:.4rem; flex-wrap:wrap;">
+          {% if !is_trashed %}
           <form method="post" action="/author/revisions/{{ r.id }}/visibility" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <input type="hidden" name="visibility" value="{% if r.visibility == "public" %}private{% else %}public{% endif %}" />
@@ -91,6 +107,9 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <button type="submit" class="btn-secondary">Trash</button>
           </form>
+          {% else %}
+          <span class="muted">Restore text to manage revisions</span>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
@@ -99,6 +118,7 @@
   {% endif %}
 </section>
 
+{% if !is_trashed %}
 <section class="form-card">
   <h2>Move text</h2>
   <form method="post" action="/author/texts/{{ text_id }}/move" class="form-stack">
@@ -115,4 +135,5 @@
     <button type="submit" class="btn-secondary">Move text to trash</button>
   </form>
 </section>
+{% endif %}
 {% endblock %}

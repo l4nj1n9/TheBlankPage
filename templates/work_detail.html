@@ -4,10 +4,17 @@
 <section class="hero">
   <p class="eyebrow">Work</p>
   <h1>{{ work_title }}</h1>
-  <p class="muted">Visibility: {{ work_visibility }}</p>
+  <p class="muted">Visibility: {{ work_visibility }}{% if is_trashed %} · <strong>Trashed</strong>{% endif %}</p>
 </section>
 <section class="form-card">
   <h2>Work settings</h2>
+  {% if is_trashed %}
+  <p class="muted">This work is in the trash. Restore it to edit or add texts.</p>
+  <form method="post" action="/author/works/{{ work_id }}/restore" style="margin-top:.75rem;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-primary">Restore work</button>
+  </form>
+  {% else %}
   <form method="post" action="/author/works/{{ work_id }}/visibility" class="form-stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div class="field"><label for="visibility">Visibility</label>
@@ -22,7 +29,9 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move work to trash</button>
   </form>
+  {% endif %}
 </section>
+{% if !is_trashed %}
 <section class="form-card">
   <h2>Add text</h2>
   <form method="post" action="/author/works/{{ work_id }}/texts" class="form-stack">
@@ -35,6 +44,7 @@
     <div class="form-actions"><button type="submit" class="btn-primary">Create text</button></div>
   </form>
 </section>
+{% endif %}
 <section class="form-card">
   <h2>Texts</h2>
   {% if texts.is_empty() %}
