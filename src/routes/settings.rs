@@ -364,14 +364,13 @@ pub async fn test_smtp_api(
         }
         Ok(false) => {
             // Setup mode: allow unauthenticated test, but rate-limit to prevent abuse.
-            if !state
-                .hub
-                .check_rate(
-                    "smtp_test_setup",
-                    5,
-                    std::time::Duration::from_secs(15 * 60),
-                )
-                .await
+            if !crate::rate_limit::check(
+                &state.db,
+                "smtp_test_setup",
+                5,
+                std::time::Duration::from_secs(15 * 60),
+            )
+            .await
             {
                 return (
                     StatusCode::TOO_MANY_REQUESTS,

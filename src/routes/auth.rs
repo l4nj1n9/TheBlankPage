@@ -69,7 +69,14 @@ pub async fn login_post(
         return r;
     }
     let rate_key = format!("login:{}", form.username.trim().to_lowercase());
-    if !state.hub.check_login_rate(&rate_key).await {
+    if !crate::rate_limit::check(
+        &state.db,
+        &rate_key,
+        10,
+        std::time::Duration::from_secs(15 * 60),
+    )
+    .await
+    {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "Too many login attempts. Try again later.",
@@ -79,7 +86,7 @@ pub async fn login_post(
     match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
-                state.hub.clear_login_rate(&rate_key).await;
+                crate::rate_limit::clear(&state.db, &rate_key).await;
                 let mut h = HeaderMap::new();
                 h.insert(
                     header::SET_COOKIE,
@@ -172,10 +179,13 @@ pub async fn setup_post(
         return r;
     }
     // Rate-limit setup attempts (defense-in-depth; setup is also one-shot).
-    if !state
-        .hub
-        .check_rate("setup_post", 10, std::time::Duration::from_secs(15 * 60))
-        .await
+    if !crate::rate_limit::check(
+        &state.db,
+        "setup_post",
+        10,
+        std::time::Duration::from_secs(15 * 60),
+    )
+    .await
     {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -390,14 +400,13 @@ pub async fn forgot_password_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
-    if !state
-        .hub
-        .check_rate(
-            &format!("forgot:{}", form.username.trim().to_lowercase()),
-            5,
-            std::time::Duration::from_secs(15 * 60),
-        )
-        .await
+    if !crate::rate_limit::check(
+        &state.db,
+        &format!("forgot:{}", form.username.trim().to_lowercase()),
+        5,
+        std::time::Duration::from_secs(15 * 60),
+    )
+    .await
     {
         return (
             StatusCode::TOO_MANY_REQUESTS,

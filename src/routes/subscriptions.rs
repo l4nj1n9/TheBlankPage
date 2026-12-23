@@ -43,14 +43,13 @@ pub async fn subscribe(
             return (StatusCode::NOT_FOUND, "not found").into_response();
         }
     }
-    if !state
-        .hub
-        .check_rate(
-            &format!("subscribe:{}", email),
-            3,
-            std::time::Duration::from_secs(15 * 60),
-        )
-        .await
+    if !crate::rate_limit::check(
+        &state.db,
+        &format!("subscribe:{}", email),
+        3,
+        std::time::Duration::from_secs(15 * 60),
+    )
+    .await
     {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -130,14 +129,13 @@ pub async fn push_subscribe(
     {
         return (StatusCode::BAD_REQUEST, "invalid subscription").into_response();
     }
-    if !state
-        .hub
-        .check_rate(
-            &format!("push:{}", endpoint),
-            10,
-            std::time::Duration::from_secs(15 * 60),
-        )
-        .await
+    if !crate::rate_limit::check(
+        &state.db,
+        &format!("push:{}", endpoint),
+        10,
+        std::time::Duration::from_secs(15 * 60),
+    )
+    .await
     {
         return (
             StatusCode::TOO_MANY_REQUESTS,
