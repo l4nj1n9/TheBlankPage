@@ -339,6 +339,9 @@ pub async fn create_manual_revision(
         Ok(None) => return not_found(),
         Err(e) => return ise(e),
     };
+    if text.deleted_at.is_some() {
+        return bad("text is deleted");
+    }
     // skip if unchanged
     if let Some(cur_id) = &text.current_revision_id {
         if let Ok(Some(cur)) = editorial_store::get_revision(&state.db, cur_id).await {
