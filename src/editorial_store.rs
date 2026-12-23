@@ -647,6 +647,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trash_text_refuses_when_active_performance_exists() {
+        let pool = test_pool().await;
+        let (_work, t) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Public)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(&pool, perf_input("P", &t.id))
+            .await
+            .unwrap();
+        let _started = crate::performance_store::start_performance(&pool, &perf.id)
+            .await
+            .unwrap();
+
+        let err = trash_text(&pool, &t.id).await.unwrap_err();
+        assert!(matches!(err, EditorialError::Conflict(_)));
+
+        let text = get_text(&pool, &t.id).await.unwrap().unwrap();
+        assert!(text.deleted_at.is_none());
+    }
+
+    #[tokio::test]
     async fn trash_work_preserves_independently_trashed_performance() {
         let pool = test_pool().await;
         let (work, t) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Public)
@@ -754,11 +774,22 @@ pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
+    let active_perf: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM performances WHERE status='active' AND text_id IN (SELECT id FROM texts WHERE work_id=?1) LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active_perf.is_some() {
+        return Err(EditorialError::Conflict(
+            "cannot trash work while an associated performance is active".into(),
+        ));
+    }
     // mark texts not already deleted
     sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=?2, updated_at=?1 WHERE work_id=?3 AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
     // mark revisions under texts of this work that are not deleted.
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
-    // Move associated performances to trash; active performances are left alone.
+    // Move associated performances to trash (active already blocked above).
     sqlx::query("UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=status, deleted_by_parent_id=?2, updated_at=?1 WHERE status NOT IN ('trashed','active') AND text_id IN (SELECT id FROM texts WHERE work_id=?3)").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
@@ -787,8 +818,19 @@ pub async fn trash_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
+    let active_perf: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM performances WHERE status='active' AND text_id=?1 LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active_perf.is_some() {
+        return Err(EditorialError::Conflict(
+            "cannot trash text while an associated performance is active".into(),
+        ));
+    }
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
-    // Move associated performances to trash; active performances are left alone.
+    // Move associated performances to trash (active already blocked above).
     sqlx::query("UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=status, deleted_by_parent_id=?2, updated_at=?1 WHERE status NOT IN ('trashed','active') AND text_id=?2").bind(&now).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
