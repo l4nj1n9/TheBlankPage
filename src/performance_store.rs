@@ -518,6 +518,53 @@ pub async fn recent_completed_performances(
     rows.into_iter().map(row_to_performance).collect()
 }
 
+pub async fn list_trashed_performances(
+    pool: &SqlitePool,
+) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query(
+        "SELECT * FROM performances WHERE status='trashed' ORDER BY COALESCE(trashed_at, updated_at) DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_performance).collect()
+}
+
+/// Permanently delete a trashed performance and its event log/snapshots.
+/// Revisions that referenced this performance keep their content but lose the link.
+pub async fn purge_performance(pool: &SqlitePool, id: &str) -> Result<(), PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if perf.status != PerformanceStatus::Trashed {
+        return Err(PerformanceError::Conflict(
+            "performance must be trashed before permanent deletion".into(),
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    // Detach revision links (FK may or may not be enforced; be explicit).
+    sqlx::query("UPDATE revisions SET performance_id=NULL WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM performance_snapshots WHERE log_id=?1")
+        .bind(&perf.log_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM event_log_events WHERE log_id=?1")
+        .bind(&perf.log_id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query("DELETE FROM performances WHERE id=?1 AND status='trashed'")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, PerformanceError> {
     if let Some((snap_seq, snap_text)) =
         crate::events::store::latest_snapshot(pool, log_id)
@@ -826,6 +873,68 @@ mod tests {
         assert_eq!(trashed.state_before_trash.as_deref(), Some("draft"));
         let restored = restore_performance(&pool, &p.id).await.unwrap();
         assert_eq!(restored.status, PerformanceStatus::Draft);
+    }
+
+    #[tokio::test]
+    async fn purge_trashed_performance_removes_rows_and_detaches_revision() {
+        let pool = test_pool().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "Perf text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let started = start_performance(&pool, &p.id).await.unwrap();
+        let ended = end_performance(&pool, &started.id).await.unwrap();
+        assert_eq!(ended.status, PerformanceStatus::Completed);
+        let trashed = trash_performance(&pool, &p.id).await.unwrap();
+        assert_eq!(trashed.status, PerformanceStatus::Trashed);
+
+        purge_performance(&pool, &p.id).await.unwrap();
+
+        let perf_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE id=?1")
+            .bind(&p.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(perf_count, 0);
+        let ev_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id=?1")
+                .bind(&p.log_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ev_count, 0);
+        let rev_perf: Option<Option<String>> =
+            sqlx::query_scalar("SELECT performance_id FROM revisions WHERE text_id=?1")
+                .bind(&text.id)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rev_perf, Some(None));
     }
 
     #[tokio::test]

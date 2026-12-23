@@ -24,6 +24,12 @@
   {% endif %}
 </section>
 <section class="form-card">
+  <h2>Trashed performances</h2>
+  {% if performances.is_empty() %}<p class="muted">None.</p>{% else %}
+  <ul>{% for p in performances %}<li>{{ p.title }} <span class="muted">({{ p.status }})</span> <form method="post" action="/author/performances/{{ p.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/performances/{{ p.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
+  {% endif %}
+</section>
+<section class="form-card">
   <h2>Empty trash</h2>
   <form method="post" action="/author/trash/empty"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Empty trash permanently</button></form>
 </section>

@@ -828,6 +828,7 @@ struct TrashTemplate {
     works: Vec<TrashWorkItem>,
     texts: Vec<TrashTextItem>,
     revisions: Vec<TrashRevisionItem>,
+    performances: Vec<TrashPerfItem>,
     csrf_token: String,
     show_repo_link: bool,
 }
@@ -844,6 +845,11 @@ struct TrashRevisionItem {
     id: String,
     text_id: String,
     created_at: String,
+}
+struct TrashPerfItem {
+    id: String,
+    title: String,
+    status: String,
 }
 
 pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -881,6 +887,16 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
             created_at: r.created_at,
         })
         .collect();
+    let performances = crate::performance_store::list_trashed_performances(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| TrashPerfItem {
+            id: p.id,
+            title: p.title,
+            status: p.status.as_str().to_string(),
+        })
+        .collect();
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
@@ -893,6 +909,7 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
             works,
             texts,
             revisions,
+            performances,
             csrf_token: csrf,
             show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         }),

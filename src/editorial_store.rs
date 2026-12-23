@@ -720,7 +720,7 @@ pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), Editori
 
 pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
-    // Delete trashed editorial objects. Performances have a separate lifecycle.
+    // Delete trashed editorial objects.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
         .execute(&mut *tx)
         .await?;
@@ -728,6 +728,30 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM works WHERE deleted_at IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    // Also purge trashed performances (separate lifecycle, but same "Trash" UI).
+    // Detach revision links, then delete logs/snapshots/performance rows.
+    let trashed_logs: Vec<String> =
+        sqlx::query_scalar("SELECT log_id FROM performances WHERE status='trashed'")
+            .fetch_all(&mut *tx)
+            .await?;
+    sqlx::query(
+        "UPDATE revisions SET performance_id=NULL WHERE performance_id IN (SELECT id FROM performances WHERE status='trashed')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    for log_id in trashed_logs {
+        sqlx::query("DELETE FROM performance_snapshots WHERE log_id=?1")
+            .bind(&log_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM event_log_events WHERE log_id=?1")
+            .bind(&log_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM performances WHERE status='trashed'")
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

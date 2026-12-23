@@ -166,6 +166,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             "/author/performances/{id}/restore",
             post(performances::restore_performance),
         )
+        .route(
+            "/author/performances/{id}/purge",
+            post(performances::purge_performance),
+        )
         .route("/api/performances/{id}", get(performances::performance_api))
         .route(
             "/api/performances/{id}/events",
