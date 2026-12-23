@@ -124,6 +124,18 @@ pub async fn create_performance(
         .visibility
         .unwrap_or(crate::editorial::Visibility::Private);
 
+    if let Some(ref tid) = input.text_id {
+        let t = crate::editorial_store::get_text(pool, tid)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?
+            .ok_or_else(|| PerformanceError::InvalidInput("text not found".into()))?;
+        if t.deleted_at.is_some() {
+            return Err(PerformanceError::InvalidInput(
+                "selected text is deleted".into(),
+            ));
+        }
+    }
+
     sqlx::query(
         "INSERT INTO performances (
             id,title,description,status,planned_start_at,planned_duration_seconds,
@@ -1057,5 +1069,44 @@ mod tests {
         start_performance(&pool, &a.id).await.unwrap();
         let err = start_performance(&pool, &b.id).await.unwrap_err();
         assert!(matches!(err, PerformanceError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn create_performance_rejects_deleted_text() {
+        let pool = test_pool().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_text(&pool, &text.id)
+            .await
+            .unwrap();
+
+        let err = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: Some(text.id),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, PerformanceError::InvalidInput(_)));
     }
 }
