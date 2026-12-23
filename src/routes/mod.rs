@@ -2138,4 +2138,124 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn public_feeds_and_list_hide_private_performances() {
+        let state = test_state().await;
+        let public = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public Perf".into(),
+                description: Some("pub".into()),
+                planned_start_at: Some("2099-01-01T10:00:00Z".into()),
+                planned_duration_minutes: Some(60),
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: Some(true),
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Public),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let private = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private Perf".into(),
+                description: Some("secret".into()),
+                planned_start_at: Some("2099-01-02T10:00:00Z".into()),
+                planned_duration_minutes: Some(60),
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: Some(true),
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/performances")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(body.contains("Public Perf"));
+        assert!(!body.contains("Private Perf"));
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/calendar.ics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(body.contains("Public Perf"));
+        assert!(!body.contains("Private Perf"));
+        assert!(body.contains(&public.id));
+
+        // RSS only includes completed performances; mark public as completed and private as completed.
+        let _ = crate::performance_store::start_performance(&state.db, &public.id)
+            .await
+            .unwrap();
+        let _ = crate::performance_store::end_performance(&state.db, &public.id)
+            .await
+            .unwrap();
+        let _ = crate::performance_store::start_performance(&state.db, &private.id)
+            .await
+            .unwrap();
+        let _ = crate::performance_store::end_performance(&state.db, &private.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/feed.xml")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(body.contains("Public Perf"));
+        assert!(!body.contains("Private Perf"));
+    }
 }
