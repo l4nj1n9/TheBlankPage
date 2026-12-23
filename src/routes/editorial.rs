@@ -224,6 +224,7 @@ struct TextDetailTemplate {
     text_visibility: String,
     current_content: String,
     revisions: Vec<RevisionItem>,
+    performances: Vec<TextPerformanceItem>,
     csrf_token: String,
     show_repo_link: bool,
 }
@@ -234,6 +235,11 @@ struct RevisionItem {
     visibility: String,
     is_current: bool,
     content_len: i64,
+}
+struct TextPerformanceItem {
+    id: String,
+    title: String,
+    status: String,
 }
 
 pub async fn text_page(
@@ -276,6 +282,16 @@ pub async fn text_page(
             content_len: r.content_len,
         })
         .collect();
+    let performances = crate::performance_store::list_performances_for_text(&state.db, &id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| TextPerformanceItem {
+            id: p.id,
+            title: p.title,
+            status: p.status.as_str().to_string(),
+        })
+        .collect();
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
@@ -291,6 +307,7 @@ pub async fn text_page(
             text_visibility: text.visibility.to_string(),
             current_content,
             revisions: items,
+            performances,
             csrf_token: csrf,
             show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         }),

@@ -17,6 +17,7 @@
         <span><strong>{{ title }}</strong></span>
         <span>Status: <strong id="session-status">{{ status }}</strong></span>
         <span>Published: <strong>{{ published }}</strong></span>
+        {% if !text_id.is_empty() %}<span>Text: <a href="/author/texts/{{ text_id }}">{{ text_id }}</a></span>{% endif %}
         <span id="timer" class="muted"></span>
         <span id="target-progress" class="muted"></span>
         <span id="spectators" class="muted"></span>

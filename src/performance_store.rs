@@ -228,6 +228,18 @@ pub async fn list_public_performances_for_text(
     rows.into_iter().map(row_to_performance).collect()
 }
 
+pub async fn list_performances_for_text(
+    pool: &SqlitePool,
+    text_id: &str,
+) -> Result<Vec<Performance>, PerformanceError> {
+    let rows =
+        sqlx::query("SELECT * FROM performances WHERE text_id = ?1 ORDER BY created_at DESC")
+            .bind(text_id)
+            .fetch_all(pool)
+            .await?;
+    rows.into_iter().map(row_to_performance).collect()
+}
+
 pub async fn start_performance(
     pool: &SqlitePool,
     id: &str,

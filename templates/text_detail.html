@@ -39,12 +39,21 @@
 </section>
 
 <section class="form-card">
-  <h2>Performance</h2>
-  <form method="post" action="/author/texts/{{ text_id }}/start-performance">
+  <h2>Performances</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/start-performance" style="margin-bottom:.75rem;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <input type="hidden" name="visibility" value="private" />
     <button type="submit" class="btn-primary">Start performance for this text</button>
   </form>
+  {% if performances.is_empty() %}
+  <p class="muted">No performances for this text yet.</p>
+  {% else %}
+  <ul>
+    {% for p in performances %}
+    <li><a href="/author/performances/{{ p.id }}">{{ p.title }}</a> <span class="muted">({{ p.status }})</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </section>
 
 <section class="form-card">
