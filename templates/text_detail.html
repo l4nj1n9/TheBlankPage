@@ -10,11 +10,15 @@
 {% if is_trashed %}
 <section class="form-card">
   <h2>Trashed</h2>
+  {% if trashed_by_parent %}
+  <p class="muted">This text was trashed with its parent work. Restore the parent work first.</p>
+  {% else %}
   <p class="muted">This text is in the trash. Restore it to edit or start performances.</p>
   <form method="post" action="/author/texts/{{ text_id }}/restore" style="margin-top:.75rem;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-primary">Restore text</button>
   </form>
+  {% endif %}
 </section>
 {% else %}
 <section class="form-card">
