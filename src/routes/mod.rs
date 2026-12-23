@@ -1730,6 +1730,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn setup_post_rate_limited() {
+        let state = test_state().await;
+        let csrf = "csrf-test-token";
+        // invalid payload: password too short, so no author is created but limiter is consumed
+        let body = format!(
+            "username=alice&password=short&password_confirm=short&email=a%40b.c&public_name=Alice&site_name=Site&csrf_token={csrf}&time_format=YYYY-MM-DD+HH%3Amm&timezone=UTC&show_repo_link=true"
+        );
+        for i in 0..10 {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/setup")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_csrf={csrf}"))
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "attempt {i} should render validation error"
+            );
+        }
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/setup")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
     async fn private_performance_endpoints_require_author_session() {
         let state = test_state().await;
         let perf = crate::performance_store::create_performance(
