@@ -2317,4 +2317,78 @@ mod tests {
         assert!(body.contains("Public Perf"));
         assert!(!body.contains("Private Perf"));
     }
+
+    #[tokio::test]
+    async fn home_exposes_only_public_performances_and_works() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        for (title, visibility, scheduled) in [
+            (
+                "Home Public Perf",
+                crate::editorial::Visibility::Public,
+                true,
+            ),
+            (
+                "Home Private Perf",
+                crate::editorial::Visibility::Private,
+                true,
+            ),
+        ] {
+            crate::performance_store::create_performance(
+                &state.db,
+                crate::performance::CreatePerformanceInput {
+                    title: title.into(),
+                    description: None,
+                    planned_start_at: Some("2099-01-01T10:00:00Z".into()),
+                    planned_duration_minutes: Some(60),
+                    target_kind: None,
+                    target_value: None,
+                    end_at_scheduled_time: None,
+                    scheduled: Some(scheduled),
+                    start_at_time: None,
+                    published: Some(false),
+                    show_spectator_count: Some(false),
+                    visibility: Some(visibility),
+                    text_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        crate::editorial_store::create_work(
+            &state.db,
+            "Home Public Work",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::create_work(
+            &state.db,
+            "Home Private Work",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(body.contains("Home Public Perf"));
+        assert!(!body.contains("Home Private Perf"));
+        assert!(body.contains("Home Public Work"));
+        assert!(!body.contains("Home Private Work"));
+    }
 }
