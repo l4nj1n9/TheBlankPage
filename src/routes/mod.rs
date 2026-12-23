@@ -2319,6 +2319,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trash_text_blocked_when_performance_active() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let _started = crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/trash", text.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        let fetched = crate::editorial_store::get_text(&state.db, &text.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(fetched.deleted_at.is_none());
+    }
+
+    #[tokio::test]
     async fn home_exposes_only_public_performances_and_works() {
         let state = test_state().await;
         crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
