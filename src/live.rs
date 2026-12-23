@@ -366,6 +366,8 @@ async fn run_author(
         .map(|n| n as i64 - 1)
         .unwrap_or(-1);
     let _ = send_json(&mut ws_tx, &ServerMsg::HelloAck { last_seq }).await;
+    let mut window_start = Instant::now();
+    let mut window_count: u32 = 0;
 
     while let Some(msg) = ws_rx.next().await {
         let msg = match msg {
@@ -386,6 +388,22 @@ async fn run_author(
                 client_ts_ms,
                 payload,
             } => {
+                let now = Instant::now();
+                if now.duration_since(window_start) > std::time::Duration::from_secs(5) {
+                    window_start = now;
+                    window_count = 0;
+                }
+                window_count += 1;
+                if window_count > 120 {
+                    let _ = send_json(
+                        &mut ws_tx,
+                        &ServerMsg::Error {
+                            message: "rate limit exceeded".into(),
+                        },
+                    )
+                    .await;
+                    continue;
+                }
                 match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
                     Ok(event) => {
                         let seq = event.seq;
