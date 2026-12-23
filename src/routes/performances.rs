@@ -268,6 +268,7 @@ struct AuthorPerformanceTemplate {
     published: String,
     log_id: String,
     text_id: String,
+    text_title: String,
     target_kind: String,
     target_value: String,
     planned_start_at: String,
@@ -290,6 +291,14 @@ pub async fn author_performance_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    let (text_id, text_title) = if let Some(tid) = perf.text_id.as_deref() {
+        match crate::editorial_store::get_text(&state.db, tid).await {
+            Ok(Some(t)) => (t.id, t.title),
+            _ => (tid.to_string(), tid.to_string()),
+        }
+    } else {
+        (String::new(), String::new())
+    };
     let tpl = AuthorPerformanceTemplate {
         performance_id: perf.id,
         title: perf.title,
@@ -300,7 +309,8 @@ pub async fn author_performance_page(
             "no".into()
         },
         log_id: perf.log_id,
-        text_id: perf.text_id.unwrap_or_default(),
+        text_id,
+        text_title,
         target_kind: perf
             .target_kind
             .map(|t| t.as_str().to_string())
