@@ -1,6 +1,6 @@
 # Roadmap / Handoff
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-23
 > Status: **realigning to the new editorial model spec** (Work/Text/Revision/Performance).
 
 ## 1. Source of truth
@@ -45,8 +45,8 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - [x] **E1 (data model foundation, partial):** migration `0012_editorial_model.sql` adds `works`, `texts`, `revisions`, `performances.text_id` (nullable transition), `site_settings.new_revision_default_visibility`. Rust modules `editorial` + `editorial_store` added (create work/text/revision, auto-create work for text, move text, current revision pointer, effective visibility). Settings page exposes default revision visibility. Tests added.
 - [x] **E2 (partial):** performance creation auto-creates/links a text+work (`text_id` stored) or links an existing non-deleted text via picker; ending a performance (manual or auto-expiry via `end_performance`) creates a `source=performance` revision when content changed (no duplicate when unchanged vs current). Performance visibility (`public`/`private`, default private) added. **Missing:** edit-outside-performance flow in performance UI, richer revision UI.
 - [x] **E3 (partial):** author can create works/texts, edit text outside performance (manual revision, no event log), list revisions, set text/revision visibility, start performance from text, restore an older revision as a new current revision (copy, no history loss).
-- [x] **E4 (partial):** hierarchical visibility enforced on public work/text/revision pages and APIs (deleted/private ancestor hides descendants; private revision hidden while earlier public revisions remain public), performance visibility respected in public list/page/feeds and WS/log APIs (`published || visibility='public'`, excluding `trashed`; author session allowed for private). **Missing:** full public navigation polish and exhaustive surface audit.
-- [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; UI actions for trash/restore/purge-per-item and empty-trash (author+CSRF); editorial trash no longer touches performance lifecycle (separate status/trashed_at). **Missing:** full independent-deletion coverage and performance trash UI polish.
+- [x] **E4 (partial):** hierarchical visibility enforced on public work/text/revision pages and APIs (deleted/private ancestor hides descendants; private revision hidden while earlier public revisions remain public), performance visibility respected in public list/page/feeds and WS/log APIs (`published || visibility='public'`, excluding `trashed`; author session allowed for private). Tests cover public/legacy-published access, trashed hiding, private endpoint denial, and public list/RSS/ICS filtering. **Open decision:** public visibility rule for a public performance linked to a private text/work (not yet enforced consistently). **Missing:** full public navigation polish and exhaustive surface audit.
+- [x] **E5 (partial):** store-level trash/restore for work/text/revision with parent-deletion context + empty_trash; UI actions for trash/restore/purge-per-item and empty-trash (author+CSRF); editorial trash no longer touches performance lifecycle (separate status/trashed_at). Trashed performances appear in `/author/trash` with restore/purge, permanent purge requires `trashed` status (deletes event log/snapshots and detaches revision links), and purging trashed texts/works detaches `performances.text_id`. **Missing:** full independent-deletion coverage.
 - [x] **E6 (partial):** author nav includes Works; Work/Text/Revision pages added; public work/text pages and public revision history (`/texts/{id}/revisions/{revision_id}`) added. **Missing:** fuller public navigation and linked-performance cross-links.
 
 ### Legacy milestones (v1, keep as technical reference)
@@ -63,7 +63,7 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 - Event contract still needs deeper semantic fidelity (undo/redo/paste markers exist but full semantic capture/UX is incomplete).
 - Legacy/performance-first surfaces still coexist with the new editorial model; text picker and full editorial public/trash flows are incomplete.
 - No public waiting page/countdown, no spectator position persistence.
-- RSS/ICS exist as basic endpoints; email subscription capture + unsubscribe + basic SMTP send (configured at setup) exist; no push notifications/double opt-in/retry queue.
+- RSS/ICS exist as basic endpoints; SMTP configured at setup, password reset by email, double opt-in mailing subscriptions + unsubscribe, VAPID/web-push scaffold with browser push subscribe and send on schedule/cancel exist; no email retry queue.
 - Cancel/trash/restore flows exist (basic).
 - Stats are minimal (words/chars/events/duration only).
 
@@ -86,8 +86,9 @@ Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNB
 ## 7. Suggested next step
 
 Continue in small tested commits:
-1. **A1/M7 hardening:** durable rate-limit storage, first-run setup lock hardening, broader security/CSRF/WS audit (role reuse, origin checks).
-2. **M2/M3 editor+live fidelity:** capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
-3. **E4-E6 completeness:** public navigation across work/text/revision/performance, independent deletion/restoration and permanent-purge UI, exhaustive visibility checks on remaining surfaces.
-4. **Public/live UX:** waiting/countdown/live public page states, spectator position persistence, richer stats/dashboard and accessibility pass.
+1. **E4 open decision + audit:** decide and document the public visibility rule for public performances linked to private text/work before changing behavior; audit remaining public surfaces.
+2. **A1/M7 hardening:** durable rate-limit storage, broader security/CSRF/WS audit (role reuse, origin checks).
+3. **M2/M3 editor+live fidelity:** capture `text.paste`/undo/redo as replayable text effects per spec, improve reconnect/resync/idempotent resend, durable-ack/connection warning UX.
+4. **E4-E6 completeness:** public navigation across work/text/revision/performance, independent deletion/restoration and permanent-purge UI.
+5. **Public/live UX:** waiting/countdown/live public page states, spectator position persistence, richer stats/dashboard and accessibility pass.
 Update README/ROADMAP and commit after each significant step.
