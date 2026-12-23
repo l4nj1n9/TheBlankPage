@@ -39,7 +39,11 @@
         <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/cancel" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="text" name="cancel_message" placeholder="Cancel message (optional)" /><button type="submit">Cancel</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Trash</button></form>
+        {% if status == "trashed" && parent_deleted %}
+        <span class="muted">Trashed with parent — restore the parent work or text first</span>
+        {% else %}
         <form method="post" action="/author/performances/{{ performance_id }}/restore" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Restore</button></form>
+        {% endif %}
         {% if status == "trashed" %}
         <form method="post" action="/author/performances/{{ performance_id }}/purge" style="display:inline" onsubmit="return confirm('Permanently delete this performance and its event log?');"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Delete permanently</button></form>
         {% endif %}

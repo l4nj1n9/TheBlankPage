@@ -18,7 +18,7 @@
     </div>
     <div class="form-actions"><button type="submit" class="btn-secondary">Update visibility</button></div>
   </form>
-  <form method="post" action="/author/works/{{ work_id }}/trash" style="margin-top:.75rem;">
+  <form method="post" action="/author/works/{{ work_id }}/trash" style="margin-top:.75rem;" onsubmit="return confirm('Moving this work to trash also moves its texts, revisions, and associated performances to trash. Continue?');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move work to trash</button>
   </form>

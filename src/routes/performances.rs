@@ -262,6 +262,7 @@ struct AuthorPerformanceTemplate {
     planned_start_at: String,
     end_at_scheduled_time: String,
     show_spectator_count: String,
+    parent_deleted: bool,
     csrf_token: String,
 }
 
@@ -305,6 +306,7 @@ pub async fn author_performance_page(
         } else {
             "false".into()
         },
+        parent_deleted: perf.deleted_by_parent_id.is_some(),
         csrf_token: crate::auth::csrf_from_cookie(&headers)
             .unwrap_or_else(crate::auth::generate_csrf_token),
     };

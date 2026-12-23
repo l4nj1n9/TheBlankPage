@@ -58,6 +58,9 @@ fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, Perfo
         updated_at: row.get("updated_at"),
         trashed_at: row.get("trashed_at"),
         state_before_trash: row.get("state_before_trash"),
+        deleted_by_parent_id: row
+            .try_get::<Option<String>, _>("deleted_by_parent_id")
+            .unwrap_or(None),
     })
 }
 
@@ -413,7 +416,7 @@ pub async fn trash_performance(
     }
     let now = now_rfc3339();
     let res = sqlx::query(
-        "UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=?2, updated_at=?1 WHERE id=?3 AND status=?4"
+        "UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=?2, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?3 AND status=?4"
     ).bind(&now).bind(before.as_str()).bind(id).bind(before.as_str()).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(
@@ -438,6 +441,16 @@ pub async fn restore_performance(
             to: PerformanceStatus::Draft,
         });
     }
+    let deleted_by_parent: Option<String> =
+        sqlx::query_scalar("SELECT deleted_by_parent_id FROM performances WHERE id=?1")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    if deleted_by_parent.is_some() {
+        return Err(PerformanceError::Conflict(
+            "performance was trashed by its parent work or text".into(),
+        ));
+    }
     let target = perf
         .state_before_trash
         .clone()
@@ -451,7 +464,7 @@ pub async fn restore_performance(
     }
     let now = now_rfc3339();
     let res = sqlx::query(
-        "UPDATE performances SET status=?1, trashed_at=NULL, state_before_trash=NULL, updated_at=?2 WHERE id=?3 AND status='trashed'"
+        "UPDATE performances SET status=?1, trashed_at=NULL, state_before_trash=NULL, deleted_by_parent_id=NULL, updated_at=?2 WHERE id=?3 AND status='trashed'"
     ).bind(target.as_str()).bind(&now).bind(id).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(

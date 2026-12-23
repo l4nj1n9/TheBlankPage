@@ -113,6 +113,7 @@ pub struct Performance {
     pub updated_at: String,
     pub trashed_at: Option<String>,
     pub state_before_trash: Option<String>,
+    pub deleted_by_parent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

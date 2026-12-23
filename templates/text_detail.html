@@ -98,7 +98,7 @@
 
 <section class="form-card">
   <h2>Danger zone</h2>
-  <form method="post" action="/author/texts/{{ text_id }}/trash">
+  <form method="post" action="/author/texts/{{ text_id }}/trash" onsubmit="return confirm('Moving this text to trash also moves its revisions and associated performances to trash. Continue?');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move text to trash</button>
   </form>

@@ -850,6 +850,7 @@ struct TrashPerfItem {
     id: String,
     title: String,
     status: String,
+    parent_deleted: bool,
 }
 
 pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -895,6 +896,7 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
             id: p.id,
             title: p.title,
             status: p.status.as_str().to_string(),
+            parent_deleted: p.deleted_by_parent_id.is_some(),
         })
         .collect();
     let mut h = HeaderMap::new();
