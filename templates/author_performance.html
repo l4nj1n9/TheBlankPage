@@ -40,6 +40,9 @@
         <form method="post" action="/author/performances/{{ performance_id }}/cancel" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="text" name="cancel_message" placeholder="Cancel message (optional)" /><button type="submit">Cancel</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Trash</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/restore" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Restore</button></form>
+        {% if status == "trashed" %}
+        <form method="post" action="/author/performances/{{ performance_id }}/purge" style="display:inline" onsubmit="return confirm('Permanently delete this performance and its event log?');"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Delete permanently</button></form>
+        {% endif %}
         <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         {% if text_id != "" %}<a class="muted" href="/author/texts/{{ text_id }}">Linked text</a>{% endif %}
