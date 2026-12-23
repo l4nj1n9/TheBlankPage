@@ -1996,4 +1996,110 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn public_performance_endpoints_allow_public_and_hide_trashed() {
+        let state = test_state().await;
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public".into(),
+                description: Some("desc".into()),
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Public),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        for uri in [
+            format!("/performances/{}", perf.id),
+            format!("/performances/{}/text", perf.id),
+            format!("/api/performances/{}", perf.id),
+            format!("/api/performances/{}/events", perf.id),
+            format!("/api/logs/{}/events", perf.log_id),
+        ] {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri.clone())
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "expected public access for {uri}"
+            );
+        }
+
+        // snapshot: no snapshot => 404 (not auth-hidden); existing snapshot => 200
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}/snapshot", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        crate::events::store::save_snapshot(&state.db, &perf.log_id, 0, 0, "hello")
+            .await
+            .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}/snapshot", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // trashed hides even if previously public
+        let _ = crate::performance_store::trash_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        for uri in [
+            format!("/performances/{}", perf.id),
+            format!("/performances/{}/text", perf.id),
+            format!("/api/performances/{}", perf.id),
+            format!("/api/performances/{}/events", perf.id),
+            format!("/api/performances/{}/snapshot", perf.id),
+            format!("/api/logs/{}/events", perf.log_id),
+            format!("/api/logs/{}/snapshot", perf.log_id),
+        ] {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri.clone())
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::NOT_FOUND,
+                "trashed should hide {uri}"
+            );
+        }
+    }
 }
