@@ -1661,4 +1661,207 @@ mod tests {
             .unwrap();
         assert_eq!(text_count, 0);
     }
+
+    #[tokio::test]
+    async fn setup_post_creates_author_once_and_redirects_when_exists() {
+        let state = test_state().await;
+        let csrf = "csrf-test-token";
+        let body = format!(
+            "username=alice&password=secret-pass&password_confirm=secret-pass&email=a%40b.c&public_name=Alice&site_name=Site&csrf_token={csrf}&time_format=YYYY-MM-DD+HH%3Amm&timezone=UTC&show_repo_link=true"
+        );
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/setup")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            "/author"
+        );
+        // session cookie issued
+        let set_cookie = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(set_cookie.contains("tbp_author="));
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // second attempt should redirect to login and not create another author
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/setup")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            "/login"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn private_performance_endpoints_require_author_session() {
+        let state = test_state().await;
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Private".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // public page hidden
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // text page hidden
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}/text", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // API hidden
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // perf events/snapshot hidden
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}/events", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}/snapshot", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // log events/snapshot hidden
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/logs/{}/events", perf.log_id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/logs/{}/snapshot", perf.log_id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // author session can access API
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}", perf.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
 }

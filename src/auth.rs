@@ -65,9 +65,25 @@ pub async fn create_author(
     let password_hash = hash_password(password)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_str();
-    sqlx::query("INSERT INTO author (id,username,password_hash,email,public_name,site_name,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)")
-        .bind(id).bind(username).bind(password_hash).bind(email).bind(public_name).bind(site_name).bind(now)
-        .execute(pool).await.map_err(|e| e.to_string())?;
+    // Atomic guard: only one author row may ever exist.
+    let res = sqlx::query(
+        "INSERT INTO author (id,username,password_hash,email,public_name,site_name,created_at,updated_at)
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?7
+         WHERE NOT EXISTS (SELECT 1 FROM author)",
+    )
+    .bind(id)
+    .bind(username)
+    .bind(password_hash)
+    .bind(email)
+    .bind(public_name)
+    .bind(site_name)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if res.rows_affected() != 1 {
+        return Err("author already exists".to_string());
+    }
     Ok(())
 }
 
@@ -295,5 +311,22 @@ mod tests {
         delete_session(&pool, &token).await.unwrap();
         let gone = user_from_token(&pool, &token).await.unwrap();
         assert!(gone.is_none());
+    }
+
+    #[tokio::test]
+    async fn create_author_is_singleton_atomic() {
+        let pool = test_pool().await;
+        create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let err = create_author(&pool, "bob", "secret-pass2", "b@b.c", "Bob", "Site")
+            .await
+            .unwrap_err();
+        assert_eq!(err, "author already exists");
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM author")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count.0, 1);
     }
 }

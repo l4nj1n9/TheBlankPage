@@ -79,6 +79,7 @@ pub async fn login_post(
     match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
+                state.hub.clear_login_rate(&rate_key).await;
                 let mut h = HeaderMap::new();
                 h.insert(
                     header::SET_COOKIE,
@@ -170,6 +171,18 @@ pub async fn setup_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
+    // Rate-limit setup attempts (defense-in-depth; setup is also one-shot).
+    if !state
+        .hub
+        .check_rate("setup_post", 10, std::time::Duration::from_secs(15 * 60))
+        .await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many setup attempts. Try again later.",
+        )
+            .into_response();
+    }
     match auth::author_exists(&state.db).await {
         Ok(true) => return Redirect::to("/login").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -235,6 +248,9 @@ pub async fn setup_post(
     )
     .await
     {
+        if e == "author already exists" {
+            return Redirect::to("/login").into_response();
+        }
         return (StatusCode::BAD_REQUEST, e).into_response();
     }
     let smtp = crate::mail::SmtpSettings {
