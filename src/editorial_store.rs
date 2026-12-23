@@ -507,6 +507,95 @@ mod tests {
         // original r1 still exists
         assert!(revs.iter().any(|r| r.id == r1.id));
     }
+
+    #[tokio::test]
+    async fn purge_trashed_text_detaches_linked_performance() {
+        let pool = test_pool().await;
+        let (_w, t) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Public)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &pool,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(Visibility::Private),
+                text_id: Some(t.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        trash_text(&pool, &t.id).await.unwrap();
+        purge_text(&pool, &t.id).await.unwrap();
+
+        let text_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts WHERE id=?1")
+            .bind(&t.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(text_count, 0);
+        let perf_text: Option<Option<String>> =
+            sqlx::query_scalar("SELECT text_id FROM performances WHERE id=?1")
+                .bind(&perf.id)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(perf_text, Some(None));
+    }
+
+    #[tokio::test]
+    async fn empty_trash_detaches_performance_from_trashed_text() {
+        let pool = test_pool().await;
+        let (_w, t) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Public)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &pool,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(false),
+                show_spectator_count: Some(false),
+                visibility: Some(Visibility::Private),
+                text_id: Some(t.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        trash_text(&pool, &t.id).await.unwrap();
+        empty_trash(&pool).await.unwrap();
+
+        let text_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(text_count, 0);
+        let perf_text: Option<Option<String>> =
+            sqlx::query_scalar("SELECT text_id FROM performances WHERE id=?1")
+                .bind(&perf.id)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(perf_text, Some(None));
+    }
 }
 
 pub async fn set_work_visibility(
@@ -720,6 +809,12 @@ pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), Editori
 
 pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
+    // Detach performances from trashed texts before deleting texts (FK safety).
+    sqlx::query(
+        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE deleted_at IS NOT NULL)",
+    )
+    .execute(&mut *tx)
+    .await?;
     // Delete trashed editorial objects.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
         .execute(&mut *tx)
@@ -769,6 +864,13 @@ pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    // Detach performances from trashed texts in this work before deleting texts.
+    sqlx::query(
+        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     // Delete children first to satisfy FK constraints.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL AND text_id IN (SELECT id FROM texts WHERE work_id=?1)")
         .bind(id)
@@ -800,6 +902,11 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    // Detach performances from this text before deletion (FK safety; FK may be enforced later).
+    sqlx::query("UPDATE performances SET text_id=NULL WHERE text_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM revisions WHERE text_id=?1 AND deleted_at IS NOT NULL")
         .bind(id)
         .execute(&mut *tx)
