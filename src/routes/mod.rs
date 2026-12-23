@@ -2102,4 +2102,40 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn legacy_published_flag_allows_public_access() {
+        let state = test_state().await;
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Legacy".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                end_at_scheduled_time: None,
+                scheduled: None,
+                start_at_time: None,
+                published: Some(true),
+                show_spectator_count: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
 }
