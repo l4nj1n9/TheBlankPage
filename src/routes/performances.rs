@@ -15,6 +15,7 @@ struct NewPerformanceTemplate {
     title: &'static str,
     texts: Vec<TextOption>,
     selected_text_id: String,
+    suggested_title: String,
     csrf_token: String,
     show_repo_link: bool,
 }
@@ -43,6 +44,7 @@ pub async fn new_performance_page(
 
     // Text picker (E2): allow linking to an existing text, or auto-create.
     let selected_text_id = query.text_id.unwrap_or_default();
+    let mut suggested_title = String::new();
     let mut texts = Vec::new();
     if let Ok(works) = crate::editorial_store::list_works(&state.db, false).await {
         for w in works {
@@ -50,8 +52,12 @@ pub async fn new_performance_page(
                 crate::editorial_store::list_texts_for_work(&state.db, &w.id, false).await
             {
                 for t in ts {
+                    let selected = t.id == selected_text_id;
+                    if selected {
+                        suggested_title = t.title.clone();
+                    }
                     texts.push(TextOption {
-                        selected: t.id == selected_text_id,
+                        selected,
                         id: t.id,
                         label: format!("{} / {}", w.title, t.title),
                     });
@@ -72,6 +78,7 @@ pub async fn new_performance_page(
                 title: "New performance",
                 texts,
                 selected_text_id,
+                suggested_title,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
             }
