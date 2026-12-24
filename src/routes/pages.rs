@@ -42,26 +42,17 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
         .await
         .ok()
         .flatten()
-        .filter(|p| {
-            p.status != crate::performance::PerformanceStatus::Trashed
-                && (p.published || p.visibility == "public")
-        });
+        .filter(performance_store::is_public_performance);
     let next = performance_store::next_scheduled_performance(&state.db)
         .await
         .ok()
         .flatten()
-        .filter(|p| {
-            p.status != crate::performance::PerformanceStatus::Trashed
-                && (p.published || p.visibility == "public")
-        });
+        .filter(performance_store::is_public_performance);
     let recent = performance_store::recent_completed_performances(&state.db, 5)
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| {
-            p.status != crate::performance::PerformanceStatus::Trashed
-                && (p.published || p.visibility == "public")
-        })
+        .filter(performance_store::is_public_performance)
         .collect::<Vec<_>>();
 
     let csrf =

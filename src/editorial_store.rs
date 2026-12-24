@@ -507,6 +507,198 @@ mod tests {
         // original r1 still exists
         assert!(revs.iter().any(|r| r.id == r1.id));
     }
+
+    #[tokio::test]
+    async fn independent_revision_deletion_survives_text_trash_and_restore() {
+        let pool = test_pool().await;
+        let (_work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &text.id, "one", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r2 = create_revision(&pool, &text.id, "two", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        trash_revision(&pool, &r1.id).await.unwrap();
+        trash_text(&pool, &text.id).await.unwrap();
+        restore_text(&pool, &text.id).await.unwrap();
+
+        assert!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(
+            get_revision(&pool, &r1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+        assert_eq!(
+            get_revision(&pool, &r1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_by_parent_id,
+            None
+        );
+        assert!(
+            get_revision(&pool, &r2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_text_deletion_survives_work_trash_and_restore() {
+        let pool = test_pool().await;
+        let work = create_work(&pool, "W", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t1 = create_text(&pool, &work.id, "T1", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t2 = create_text(&pool, &work.id, "T2", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &t1.id, "one", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r2 = create_revision(&pool, &t2.id, "two", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        trash_text(&pool, &t1.id).await.unwrap();
+        trash_work(&pool, &work.id).await.unwrap();
+        restore_work(&pool, &work.id).await.unwrap();
+
+        assert!(
+            get_work(&pool, &work.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(
+            get_text(&pool, &t1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+        assert_eq!(
+            get_text(&pool, &t1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_by_parent_id,
+            None
+        );
+        assert!(
+            get_revision(&pool, &r1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+        assert!(
+            get_text(&pool, &t2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(
+            get_revision(&pool, &r2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn work_restore_preserves_independently_trashed_descendants() {
+        let pool = test_pool().await;
+        let work = create_work(&pool, "W", "", Visibility::Private)
+            .await
+            .unwrap();
+        let text = create_text(&pool, &work.id, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &text.id, "one", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r2 = create_revision(&pool, &text.id, "two", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        trash_revision(&pool, &r1.id).await.unwrap();
+        trash_work(&pool, &work.id).await.unwrap();
+        restore_work(&pool, &work.id).await.unwrap();
+
+        assert!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(
+            get_revision(&pool, &r1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+        assert_eq!(
+            get_revision(&pool, &r1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_by_parent_id,
+            None
+        );
+        assert!(
+            get_revision(&pool, &r2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        // Revision deleted by parent cannot be restored individually while parent is trashed.
+        trash_text(&pool, &text.id).await.unwrap();
+        let r2_row = get_revision(&pool, &r2.id).await.unwrap().unwrap();
+        assert_eq!(
+            r2_row.deleted_by_parent_id.as_deref(),
+            Some(text.id.as_str())
+        );
+        assert!(restore_revision(&pool, &r2.id).await.is_err());
+        restore_text(&pool, &text.id).await.unwrap();
+        assert!(
+            get_revision(&pool, &r2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+    }
 }
 
 pub async fn set_work_visibility(
