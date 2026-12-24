@@ -86,7 +86,7 @@ Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `UNB
 
 Continue in small tested commits:
 1. **A1/M7 hardening follow-up:** IP-aware rate-limit keys behind a trusted proxy, session expiry/rotation policy, broader security/header audit.
-2. **M2/M3 editor+live fidelity:** richer semantic undo/redo capture, automatic live resync recovery when a draft diverges, offline queue UX.
+2. **M2/M3 editor+live fidelity:** richer semantic undo/redo capture, automatic live resync recovery when a draft diverges, offline queue UX. (Server now dedupes WS retries by event_id; client resends unacked events with backoff.)
 3. **Public/live UX:** full waiting-room states, richer stats/dashboard, accessibility pass and end-to-end browser checks (requires `npm` to rebuild web assets).
 4. **Editorial completeness:** edit-outside-performance flow, richer revision UI, export formats (deferred per spec §8/§9).
 Update README/ROADMAP and commit after each significant step.
