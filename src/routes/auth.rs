@@ -69,12 +69,19 @@ pub async fn login_post(
         return r;
     }
     let rate_key = format!("login:{}", form.username.trim().to_lowercase());
-    if !state.hub.check_login_rate(&rate_key).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many login attempts. Try again later.",
-        )
-            .into_response();
+    match state
+        .check_rate(&rate_key, 10, std::time::Duration::from_secs(15 * 60))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many login attempts. Try again later.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
     }
     match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
@@ -374,8 +381,7 @@ pub async fn forgot_password_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
-    if !state
-        .hub
+    match state
         .check_rate(
             &format!("forgot:{}", form.username.trim().to_lowercase()),
             5,
@@ -383,11 +389,15 @@ pub async fn forgot_password_post(
         )
         .await
     {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many password reset requests. Try again later.",
-        )
-            .into_response();
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many password reset requests. Try again later.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
     }
     let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
     let mut h = HeaderMap::new();

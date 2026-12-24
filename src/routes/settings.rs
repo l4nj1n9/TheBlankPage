@@ -364,8 +364,7 @@ pub async fn test_smtp_api(
         }
         Ok(false) => {
             // Setup mode: allow unauthenticated test, but rate-limit to prevent abuse.
-            if !state
-                .hub
+            match state
                 .check_rate(
                     "smtp_test_setup",
                     5,
@@ -373,13 +372,17 @@ pub async fn test_smtp_api(
                 )
                 .await
             {
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    axum::Json(
-                        serde_json::json!({"ok": false, "message": "Too many SMTP test requests."}),
-                    ),
-                )
-                    .into_response();
+                Ok(true) => {}
+                Ok(false) => {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        axum::Json(
+                            serde_json::json!({"ok": false, "message": "Too many SMTP test requests."}),
+                        ),
+                    )
+                        .into_response();
+                }
+                Err(r) => return r,
             }
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

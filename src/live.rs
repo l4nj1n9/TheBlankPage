@@ -17,10 +17,25 @@ pub struct AppState {
     pub config: crate::config::Config,
 }
 
+impl AppState {
+    /// Durable rate-limit check; DB errors fail closed with HTTP 500.
+    pub async fn check_rate(
+        &self,
+        key: &str,
+        max: u32,
+        window: std::time::Duration,
+    ) -> Result<bool, axum::response::Response> {
+        crate::rate_limit::check_rate(&self.db, key, max, window)
+            .await
+            .map_err(|e| {
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            })
+    }
+}
+
 pub struct LiveHub {
     channels: Mutex<HashMap<String, Channel>>,
     author_disconnected_at: Mutex<HashMap<String, Instant>>,
-    login_attempts: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 struct Channel {
@@ -34,36 +49,7 @@ impl LiveHub {
         Self {
             channels: Mutex::new(HashMap::new()),
             author_disconnected_at: Mutex::new(HashMap::new()),
-            login_attempts: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub async fn check_rate(&self, key: &str, max: u32, window: std::time::Duration) -> bool {
-        let mut m = self.login_attempts.lock().await;
-        let now = Instant::now();
-        // Bound memory usage by pruning expired buckets.
-        if m.len() > 1024 {
-            m.retain(|_, (_, started)| now.duration_since(*started) <= window);
-        }
-        let entry = m.entry(key.to_string()).or_insert((0, now));
-        if now.duration_since(entry.1) > window {
-            *entry = (0, now);
-        }
-        if entry.0 >= max {
-            return false;
-        }
-        entry.0 += 1;
-        true
-    }
-
-    pub async fn check_login_rate(&self, key: &str) -> bool {
-        self.check_rate(key, 10, std::time::Duration::from_secs(15 * 60))
-            .await
-    }
-
-    pub async fn clear_login_rate(&self, key: &str) {
-        let mut m = self.login_attempts.lock().await;
-        m.remove(key);
     }
 
     async fn sender(&self, log_id: &str) -> broadcast::Sender<(u64, String)> {
@@ -535,19 +521,6 @@ async fn send_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn rate_limiter_enforces_max_and_separates_keys() {
-        let hub = LiveHub::new();
-        let window = std::time::Duration::from_secs(60);
-        for _ in 0..3 {
-            assert!(hub.check_rate("a", 3, window).await);
-        }
-        assert!(!hub.check_rate("a", 3, window).await);
-        assert!(hub.check_rate("b", 3, window).await);
-        hub.clear_login_rate("a").await;
-        assert!(hub.check_rate("a", 3, window).await);
-    }
 
     #[test]
     fn origin_check_allows_same_origin_and_rejects_cross_origin() {

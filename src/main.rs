@@ -51,6 +51,13 @@ async fn main() {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             interval.tick().await;
+            if let Err(err) =
+                the_blank_page::rate_limit::prune(&tick_pool, std::time::Duration::from_secs(3600))
+                    .await
+            {
+                tracing::error!(%err, "rate limit prune failed");
+            }
+
             match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await
             {
                 Ok(0) => {}

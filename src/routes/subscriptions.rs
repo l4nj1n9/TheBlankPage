@@ -43,8 +43,7 @@ pub async fn subscribe(
             return (StatusCode::NOT_FOUND, "not found").into_response();
         }
     }
-    if !state
-        .hub
+    match state
         .check_rate(
             &format!("subscribe:{}", email),
             3,
@@ -52,11 +51,15 @@ pub async fn subscribe(
         )
         .await
     {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many subscription requests. Try again later.",
-        )
-            .into_response();
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many subscription requests. Try again later.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
     }
     let id = uuid::Uuid::new_v4().to_string();
     let token = crate::auth::generate_token();
@@ -130,8 +133,7 @@ pub async fn push_subscribe(
     {
         return (StatusCode::BAD_REQUEST, "invalid subscription").into_response();
     }
-    if !state
-        .hub
+    match state
         .check_rate(
             &format!("push:{}", endpoint),
             10,
@@ -139,11 +141,15 @@ pub async fn push_subscribe(
         )
         .await
     {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many push subscription requests.",
-        )
-            .into_response();
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many push subscription requests.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
     }
     let id = uuid::Uuid::new_v4().to_string();
     let now = time::OffsetDateTime::now_utc()

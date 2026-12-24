@@ -9,6 +9,7 @@ pub mod mail;
 pub mod performance;
 pub mod performance_store;
 pub mod push;
+pub mod rate_limit;
 pub mod routes;
 
 pub use config::Config;
