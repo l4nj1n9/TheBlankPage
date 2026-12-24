@@ -448,23 +448,25 @@ async fn run_author(
                     }
                 }
                 match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
-                    Ok(event) => {
+                    Ok((event, is_new)) => {
                         let seq = event.seq;
                         let t_ms = event.t_ms;
-                        let json = match serde_json::to_string(&ServerMsg::Event { event }) {
-                            Ok(j) => j,
-                            Err(e) => {
-                                let _ = send_json(
-                                    &mut ws_tx,
-                                    &ServerMsg::Error {
-                                        message: e.to_string(),
-                                    },
-                                )
-                                .await;
-                                continue;
-                            }
-                        };
-                        let _ = tx.send((seq, json));
+                        if is_new {
+                            let json = match serde_json::to_string(&ServerMsg::Event { event }) {
+                                Ok(j) => j,
+                                Err(e) => {
+                                    let _ = send_json(
+                                        &mut ws_tx,
+                                        &ServerMsg::Error {
+                                            message: e.to_string(),
+                                        },
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                            };
+                            let _ = tx.send((seq, json));
+                        }
                         let _ = send_json(&mut ws_tx, &ServerMsg::Ack { seq, t_ms }).await;
                     }
                     Err(err) => {
@@ -492,7 +494,7 @@ async fn append_and_broadcast(
     event_id: Option<String>,
     client_ts_ms: Option<u64>,
     payload: EventPayload,
-) -> Result<EventEnvelope, String> {
+) -> Result<(EventEnvelope, bool), String> {
     if let Some(perf) = crate::performance_store::get_performance_by_log_id(&state.db, log_id)
         .await
         .map_err(|e| e.to_string())?
@@ -517,6 +519,17 @@ async fn append_and_broadcast(
         }
     }
 
+    // Idempotent retry on reconnect: ack the originally stored event without
+    // allocating a new seq or re-broadcasting to spectators.
+    if let Some(id) = event_id.as_deref() {
+        if let Some(existing) = crate::events::store::find_event_by_id(&state.db, log_id, id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Ok((existing, false));
+        }
+    }
+
     let started_at = state.hub.started_at(log_id).await;
     let t_ms = started_at.elapsed().as_millis() as u64;
     let seq = crate::events::store::next_seq(&state.db, log_id)
@@ -531,9 +544,20 @@ async fn append_and_broadcast(
         kind: payload.kind(),
         payload,
     };
-    crate::events::store::append_event(&state.db, log_id, &event)
+    let inserted = crate::events::store::append_event(&state.db, log_id, &event)
         .await
         .map_err(|e| e.to_string())?;
+    if !inserted {
+        // Lost a race after the pre-check; return the stored canonical event.
+        if let Some(existing) =
+            crate::events::store::find_event_by_id(&state.db, log_id, &event.event_id)
+                .await
+                .map_err(|e| e.to_string())?
+        {
+            return Ok((existing, false));
+        }
+        return Ok((event, false));
+    }
 
     // Periodic snapshot (every 50 events) for replay/seek acceleration.
     if seq % 50 == 0 {
@@ -545,7 +569,7 @@ async fn append_and_broadcast(
             }
         }
     }
-    Ok(event)
+    Ok((event, true))
 }
 
 fn parse_client_msg(msg: Message) -> Result<ClientMsg, String> {

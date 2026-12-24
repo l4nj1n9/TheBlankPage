@@ -1288,6 +1288,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ws_author_event_retry_is_idempotent_by_event_id() {
+        let state = ws_harness::test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Live".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        let port = ws_harness::spawn_server(state.clone()).await;
+        let cookie = format!("tbp_author={token}");
+        let mut author = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        author
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        let hello = author.recv_json().await;
+        assert_eq!(hello["type"], "hello_ack");
+
+        let msg = r#"{"type":"author_event","event_id":"e1","payload":{"type":"editor_start"}}"#;
+        author.send_text(msg).await;
+        let ack1 = author.recv_json().await;
+        author.send_text(msg).await;
+        let ack2 = author.recv_json().await;
+        assert_eq!(ack1["type"], "ack");
+        assert_eq!(ack2["type"], "ack");
+        assert_eq!(ack1["seq"], ack2["seq"]);
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM event_log_events WHERE log_id=?1 AND event_id='e1'",
+        )
+        .bind(&perf.log_id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
     async fn setup_post_is_rate_limited() {
         let state = test_state().await;
         let csrf = "csrf-test-token";

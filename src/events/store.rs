@@ -34,10 +34,10 @@ pub async fn append_event(
     pool: &SqlitePool,
     log_id: &str,
     event: &EventEnvelope,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let payload = serde_json::to_string(&event.payload)?;
     // Idempotent on (log_id, event_id): duplicates are ignored.
-    sqlx::query(
+    let res = sqlx::query(
         "INSERT INTO event_log_events (log_id, seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(log_id, event_id) DO NOTHING"
@@ -52,7 +52,23 @@ pub async fn append_event(
     .bind(payload)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
+}
+
+/// Find an already-stored event by its client-supplied id (idempotent retry lookup).
+pub async fn find_event_by_id(
+    pool: &SqlitePool,
+    log_id: &str,
+    event_id: &str,
+) -> Result<Option<EventEnvelope>, StoreError> {
+    let row = sqlx::query(
+        "SELECT seq, event_id, schema_version, server_ts_ms, client_ts_ms, kind, payload FROM event_log_events WHERE log_id = ?1 AND event_id = ?2"
+    )
+    .bind(log_id)
+    .bind(event_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(row_to_event).transpose()
 }
 
 pub async fn read_events(
