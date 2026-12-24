@@ -1919,6 +1919,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn move_text_route_requires_auth_csrf_and_moves_text() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let w1 = crate::editorial_store::create_work(
+            &state.db,
+            "W1",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let w2 = crate::editorial_store::create_work(
+            &state.db,
+            "W2",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let text = crate::editorial_store::create_text(
+            &state.db,
+            &w1.id,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/move", text.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&new_work_id={}",
+                        w2.id
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let moved = crate::editorial_store::get_text(&state.db, &text.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.work_id, w2.id);
+    }
+
+    #[tokio::test]
     async fn settings_save_persists_new_revision_default_visibility() {
         let state = test_state().await;
         crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
