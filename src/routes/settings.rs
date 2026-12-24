@@ -224,9 +224,13 @@ pub async fn save(
     } else {
         0
     };
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10 WHERE id=1")
+    let new_rev_default = match form.new_revision_default_visibility.as_deref() {
+        Some("private") => "private",
+        _ => "inherit_text",
+    };
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11 WHERE id=1")
         .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link)
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default)
         .execute(&state.db).await;
     // update author
     let username = form.username.trim();

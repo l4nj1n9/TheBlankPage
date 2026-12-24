@@ -1919,6 +1919,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_save_persists_new_revision_default_visibility() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let body = format!(
+            "csrf_token={csrf}&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&time_format=iso&timezone=UTC&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls&show_repo_link=true&new_revision_default_visibility=private"
+        );
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/settings")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let v: String = sqlx::query_scalar(
+            "SELECT new_revision_default_visibility FROM site_settings WHERE id=1",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(v, "private");
+    }
+
+    #[tokio::test]
     async fn empty_trash_purges_editorial_items_and_trashed_performances() {
         let state = test_state().await;
         crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
