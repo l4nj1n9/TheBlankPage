@@ -296,4 +296,19 @@ mod tests {
         let gone = user_from_token(&pool, &token).await.unwrap();
         assert!(gone.is_none());
     }
+
+    #[tokio::test]
+    async fn singleton_constraint_blocks_second_author() {
+        let pool = test_pool().await;
+        create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let second = create_author(&pool, "bob", "secret-pass", "b@b.c", "Bob", "Site").await;
+        assert!(second.is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM author")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
 }

@@ -261,7 +261,10 @@ async fn handle_socket(
                     Ok(Some(_))
                 ),
                 None => false,
-            };
+            } && matches!(
+                crate::performance_store::get_performance_by_log_id(&state.db, &log_id).await,
+                Ok(Some(p)) if p.status != crate::performance::PerformanceStatus::Trashed
+            );
             if !ok {
                 let _ = send_json(
                     &mut ws_tx,
@@ -402,6 +405,36 @@ async fn run_author(
                 client_ts_ms,
                 payload,
             } => {
+                match state
+                    .check_rate(
+                        &format!("ws:{log_id}"),
+                        2000,
+                        std::time::Duration::from_secs(1),
+                    )
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let _ = send_json(
+                            &mut ws_tx,
+                            &ServerMsg::Error {
+                                message: "event rate limit exceeded".into(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = send_json(
+                            &mut ws_tx,
+                            &ServerMsg::Error {
+                                message: "rate limit unavailable".into(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                }
                 match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
                     Ok(event) => {
                         let seq = event.seq;
@@ -505,7 +538,12 @@ async fn append_and_broadcast(
 
 fn parse_client_msg(msg: Message) -> Result<ClientMsg, String> {
     match msg {
-        Message::Text(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        Message::Text(text) => {
+            if text.len() > 256 * 1024 {
+                return Err("message too large".into());
+            }
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        }
         _ => Err("expected text message".into()),
     }
 }

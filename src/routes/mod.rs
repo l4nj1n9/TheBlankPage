@@ -1235,6 +1235,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ws_author_rejects_unknown_and_trashed_logs() {
+        let state = ws_harness::test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let port = ws_harness::spawn_server(state.clone()).await;
+        let cookie = format!("tbp_author={token}");
+
+        let mut unknown = ws_harness::WsClient::connect(port, "no-such-log", Some(&cookie)).await;
+        unknown
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        assert_eq!(unknown.recv_json().await["type"], "error");
+
+        crate::performance_store::trash_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        let mut trashed = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        trashed
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        assert_eq!(trashed.recv_json().await["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn setup_post_is_rate_limited() {
+        let state = test_state().await;
+        let csrf = "csrf-test-token";
+        let body = format!(
+            "username=alice&password=short&password_confirm=short&email=a%40b.c&public_name=Alice&site_name=Site&csrf_token={csrf}"
+        );
+        let app = test_router(state);
+        for _ in 0..10 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/setup")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_csrf={csrf}"))
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK); // validation error page
+        }
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/setup")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
     async fn subscribe_rejects_private_performance_and_is_rate_limited() {
         let state = test_state().await;
         let private = crate::performance_store::create_performance(

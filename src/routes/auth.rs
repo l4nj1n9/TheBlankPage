@@ -174,6 +174,20 @@ pub async fn setup_post(
     headers: HeaderMap,
     Form(form): Form<SetupForm>,
 ) -> Response {
+    match state
+        .check_rate("setup", 10, std::time::Duration::from_secs(15 * 60))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many setup attempts. Try again later.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
+    }
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
