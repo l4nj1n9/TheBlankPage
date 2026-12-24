@@ -10,8 +10,27 @@ pub mod subscriptions;
 use crate::config::Config;
 use crate::live::{AppState, ws_handler};
 use axum::Router;
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::{get, post};
 use tower_http::services::ServeDir;
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(axum::http::HeaderValue::from_static("nosniff"));
+    h.entry(axum::http::header::REFERRER_POLICY)
+        .or_insert(axum::http::HeaderValue::from_static("same-origin"));
+    h.entry(axum::http::header::X_FRAME_OPTIONS)
+        .or_insert(axum::http::HeaderValue::from_static("DENY"));
+    h.entry(axum::http::HeaderName::from_static("permissions-policy"))
+        .or_insert(axum::http::HeaderValue::from_static(
+            "camera=(), microphone=(), geolocation=()",
+        ));
+    res
+}
 
 pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
@@ -190,6 +209,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(performances::log_snapshot_api),
         )
         .nest_service("/static", ServeDir::new(&config.static_dir))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
 }
 
@@ -2299,5 +2319,26 @@ mod tests {
         assert!(html.contains("Child Text (work Parent Work)"));
         assert!(html.contains("Restore its work first"));
         assert!(!html.contains(&format!("/author/texts/{}/restore", text.id)));
+    }
+
+    #[tokio::test]
+    async fn responses_include_basic_security_headers() {
+        let state = test_state().await;
+        let app = test_router(state);
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(res.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(res.headers().get("referrer-policy").unwrap(), "same-origin");
     }
 }
