@@ -6,6 +6,9 @@ import '@milkdown/kit/prose/view/style/prosemirror.css';
 import { ReplayEngine, emptyState } from './replay-engine.js';
 
 const SPEEDS = [0.5, 1, 2, 4];
+const params = new URLSearchParams(location.search);
+const logId = params.get('log_id') || 'live';
+const initialTms = params.has('t_ms') ? Number(params.get('t_ms')) : null;
 
 function clamp(n, min, max) { return Math.max(min, Math.min(max, n)); }
 
@@ -114,6 +117,7 @@ async function main() {
   let currentTimeMs = 0;
   let lastFrame = null;
   let lastRenderedText = null;
+  let lastPersistAt = 0;
   let editor = null;
   let ready = false;
 
@@ -175,6 +179,13 @@ async function main() {
     const state = idx >= 0 ? engine.stateAt(idx) : engine.stateAt(-1);
     renderState(state);
     syncControls();
+    const now = Date.now();
+    if (!playing || now - lastPersistAt >= 500) {
+      lastPersistAt = now;
+      try {
+        localStorage.setItem(`the-blank-page:replay-position:${logId}`, String(currentTimeMs));
+      } catch (_) { /* storage optional */ }
+    }
   }
 
   function tick(ts) {
@@ -233,11 +244,13 @@ async function main() {
       try {
         const text = await file.text();
         const log = JSON.parse(text);
-        if (log.format !== 'the-blank-page.event-log' || log.version !== 1) {
+        if (log.format !== 'the-blank-page.event-log' || (log.version !== 1 && log.version !== 2)) {
           throw new Error('Unsupported log format/version');
         }
         engine = new ReplayEngine(log.events || [], 200);
-        currentTimeMs = initialTms != null && !Number.isNaN(initialTms) ? clamp(initialTms, 0, engine.durationMs) : 0;
+        let savedTms = 0;
+        try { savedTms = Number(localStorage.getItem(`the-blank-page:replay-position:${logId}`)) || 0; } catch (_) {}
+        currentTimeMs = initialTms != null && !Number.isNaN(initialTms) ? clamp(initialTms, 0, engine.durationMs) : clamp(savedTms, 0, engine.durationMs);
         lastRenderedText = null;
         pause();
         renderAtTime(currentTimeMs);
@@ -266,9 +279,6 @@ async function main() {
   let liveBaseState = null;
   let liveBaseSeq = -1;
   let liveFollowing = true;
-  const params = new URLSearchParams(location.search);
-  const logId = params.get('log_id') || 'live';
-  const initialTms = params.has('t_ms') ? Number(params.get('t_ms')) : null;
 
   async function preloadSnapshot() {
     if (liveLastSeq !== -1) return; // only on first load

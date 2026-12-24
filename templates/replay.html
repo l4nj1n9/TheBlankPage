@@ -27,8 +27,8 @@
           <button id="live" type="button">Connect live</button>
           <span id="time-label" class="time-label">00:00 / 00:00</span>
         </div>
-        <input id="timeline" class="timeline" type="range" min="0" max="0" value="0" step="10" disabled />
-        <p id="status" class="status">Loading replay engine…</p>
+        <input id="timeline" class="timeline" type="range" min="0" max="0" value="0" step="10" disabled aria-label="Replay timeline" />
+        <p id="status" class="status" aria-live="polite">Loading replay engine…</p>
       </div>
 
       <article id="viewer" class="replay-viewer" aria-label="Replayed text"></article>

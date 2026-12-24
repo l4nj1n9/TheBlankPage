@@ -158,7 +158,8 @@ async function main() {
     lastCursorPos: null,
     lastSelection: null,
     suppressSelectionEvents: false,
-    pendingPaste: false,
+    pendingPasteText: null,
+    pendingPasteUntil: 0,
   };
 
   let ws = null;
@@ -223,13 +224,19 @@ async function main() {
   }
 
   function connectWs() {
+    let reconnectDelay = 2000;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(`${proto}//${location.host}/ws/live?log_id=${encodeURIComponent(logId)}`);
     ws = socket;
     socket.addEventListener('open', () => {
       socket.send(JSON.stringify({ type: 'hello', role: 'author' }));
+      // Resend unacked events with their original event_id; server insert is
+      // idempotent by (log_id, event_id), so retries cannot duplicate events.
+      for (const p of pendingAcks) {
+        socket.send(JSON.stringify({ type: 'author_event', event_id: p.event_id, client_ts_ms: p.client_ts_ms, payload: p.payload }));
+      }
       wsReady = true;
-      setStatus('Live connected.');
+      setStatus(pendingAcks.length > 0 ? `Live connected. Resyncing ${pendingAcks.length} pending event(s)…` : 'Live connected.');
     });
     socket.addEventListener('message', (ev) => {
       let msg;
@@ -248,6 +255,11 @@ async function main() {
           setStatus('Syncing local draft to server…');
         } else if (msg.last_seq >= 0) {
           syncedToServer = true;
+          const expectedLocalSeq = msg.last_seq + 1;
+          if (pendingAcks.length === 0 && state.events.length > 0 && state.seq !== expectedLocalSeq) {
+            setStatus(`Live state diverged from this draft (server seq ${msg.last_seq}, local ${state.seq - 1}). Reload to resync.`);
+            return;
+          }
         }
         return;
       }
@@ -262,12 +274,14 @@ async function main() {
         if (spectatorsEl) spectatorsEl.textContent = showSpectatorCount ? `Spectators: ${msg.count}` : 'Spectators: hidden';
       }
     });
+    socket.addEventListener('open', () => { reconnectDelay = 2000; });
     socket.addEventListener('close', () => {
       if (ws === socket) { ws = null; wsReady = false; }
-      // Keep pending payloads (not acked) and reconnect.
+      // Keep pending payloads (not acked) and resend them on reconnect by event_id.
       const pending = pendingAcks.length;
       setStatus(pending > 0 ? `Live disconnected. Reconnecting… (${pending} pending)` : 'Live disconnected. Reconnecting…');
-      setTimeout(connectWs, 2000);
+      setTimeout(connectWs, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
     });
   }
 
@@ -281,9 +295,9 @@ async function main() {
 
   updateCounts();
   setStatus(restored ? 'Draft restored from this browser.' : 'Ready.');
-  root.addEventListener('paste', () => {
-    state.pendingPaste = true;
-    setTimeout(() => { state.pendingPaste = false; }, 500);
+  root.addEventListener('paste', (e) => {
+    state.pendingPasteText = (e.clipboardData || window.clipboardData)?.getData('text') ?? null;
+    state.pendingPasteUntil = Date.now() + 2000;
   });
   root.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
@@ -321,8 +335,15 @@ async function main() {
           state.suppressSelectionEvents = true;
           const tMs = nowMs(state.startedAt);
           let textEvent = textEventFromDiff(state.seq, tMs, diff); // local shape for kind/payload
-          if (state.pendingPaste) {
-            state.pendingPaste = false;
+          const pasted = state.pendingPasteText;
+          if (
+            pasted !== null &&
+            pasted.length > 0 &&
+            Date.now() <= state.pendingPasteUntil &&
+            (diff.inserted === pasted || diff.inserted.includes(pasted))
+          ) {
+            state.pendingPasteText = null;
+            state.pendingPasteUntil = 0;
             textEvent = { payload: { type: 'text_paste', start: diff.start, end: diff.end, text: diff.inserted } };
           }
           emitPayload(textEvent.payload);
