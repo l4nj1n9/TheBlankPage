@@ -238,6 +238,7 @@ struct RevisionItem {
     visibility: String,
     is_current: bool,
     content_len: i64,
+    performance_id: String,
 }
 struct WorkOption {
     id: String,
@@ -283,6 +284,7 @@ pub async fn text_page(
             visibility: r.visibility.to_string(),
             is_current: r.is_current,
             content_len: r.content_len,
+            performance_id: r.performance_id.unwrap_or_default(),
         })
         .collect();
     let works = editorial_store::list_works(&state.db, false)

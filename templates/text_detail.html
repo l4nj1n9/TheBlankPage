@@ -68,7 +68,7 @@
       {% for r in revisions %}
       <tr>
         <td style="padding:.4rem;">{{ r.created_at }}</td>
-        <td style="padding:.4rem;">{{ r.source }}</td>
+        <td style="padding:.4rem;">{{ r.source }}{% if r.performance_id != "" %} <a href="/author/performances/{{ r.performance_id }}">(perf)</a>{% endif %}</td>
         <td style="padding:.4rem;">{{ r.visibility }}</td>
         <td style="padding:.4rem;">{% if r.is_current %}yes{% else %}no{% endif %}</td>
         <td style="padding:.4rem;">{{ r.content_len }}</td>
