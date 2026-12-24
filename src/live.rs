@@ -531,45 +531,60 @@ async fn append_and_broadcast(
     }
 
     let started_at = state.hub.started_at(log_id).await;
-    let t_ms = started_at.elapsed().as_millis() as u64;
-    let seq = crate::events::store::next_seq(&state.db, log_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let event = EventEnvelope {
-        event_id: event_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        schema_version: 2,
-        seq,
-        t_ms,
-        client_ts_ms,
-        kind: payload.kind(),
-        payload,
-    };
-    let inserted = crate::events::store::append_event(&state.db, log_id, &event)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !inserted {
-        // Lost a race after the pre-check; return the stored canonical event.
-        if let Some(existing) =
-            crate::events::store::find_event_by_id(&state.db, log_id, &event.event_id)
-                .await
-                .map_err(|e| e.to_string())?
-        {
-            return Ok((existing, false));
-        }
-        return Ok((event, false));
-    }
-
-    // Periodic snapshot (every 50 events) for replay/seek acceleration.
-    if seq % 50 == 0 {
-        if let Ok(events) = crate::events::store::read_events(&state.db, log_id).await {
-            if let Ok(doc) = crate::events::state::replay(&events) {
-                let _ =
-                    crate::events::store::save_snapshot(&state.db, log_id, seq, t_ms, &doc.text)
-                        .await;
+    let event_id = event_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    for _ in 0..3 {
+        let t_ms = started_at.elapsed().as_millis() as u64;
+        let seq = crate::events::store::next_seq(&state.db, log_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let event = EventEnvelope {
+            event_id: event_id.clone(),
+            schema_version: 2,
+            seq,
+            t_ms,
+            client_ts_ms,
+            kind: payload.kind(),
+            payload: payload.clone(),
+        };
+        match crate::events::store::append_event(&state.db, log_id, &event).await {
+            Ok(true) => {
+                // Periodic snapshot (every 50 events) for replay/seek acceleration.
+                if seq % 50 == 0 {
+                    if let Ok(events) = crate::events::store::read_events(&state.db, log_id).await {
+                        if let Ok(doc) = crate::events::state::replay(&events) {
+                            let _ = crate::events::store::save_snapshot(
+                                &state.db, log_id, seq, t_ms, &doc.text,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                return Ok((event, true));
+            }
+            Ok(false) => {
+                // Lost a race after the pre-check; return the stored canonical event.
+                if let Some(existing) =
+                    crate::events::store::find_event_by_id(&state.db, log_id, &event_id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                {
+                    return Ok((existing, false));
+                }
+                return Ok((event, false));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains(
+                    "UNIQUE constraint failed: event_log_events.log_id, event_log_events.seq",
+                ) || msg.contains("UNIQUE constraint failed: event_log_events.seq")
+                {
+                    continue;
+                }
+                return Err(msg);
             }
         }
     }
-    Ok((event, true))
+    Err("could not allocate event sequence".into())
 }
 
 fn parse_client_msg(msg: Message) -> Result<ClientMsg, String> {
