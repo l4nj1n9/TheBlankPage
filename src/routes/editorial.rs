@@ -785,16 +785,14 @@ pub async fn public_revision_page(
     if rev.text_id != id {
         return not_found();
     }
-    let Some((text, _)) =
-        (match editorial_store::get_public_text_with_current_revision(&state.db, &id).await {
-            Ok(v) => v,
-            Err(e) => return ise(e),
-        })
-    else {
-        return not_found();
+    // A public earlier revision stays accessible even when a newer private
+    // revision is current (spec §6.4); only work/text visibility matters here.
+    let text = match editorial_store::get_text(&state.db, &id).await {
+        Ok(Some(t)) if t.deleted_at.is_none() && t.visibility == Visibility::Public => t,
+        _ => return not_found(),
     };
     let work = match editorial_store::get_work(&state.db, &text.work_id).await {
-        Ok(Some(w)) => w,
+        Ok(Some(w)) if w.deleted_at.is_none() && w.visibility == Visibility::Public => w,
         _ => return not_found(),
     };
     let (performance_id, performance_title) = if let Some(pid) = rev.performance_id.as_deref() {
@@ -839,12 +837,14 @@ struct TrashWorkItem {
 struct TrashTextItem {
     id: String,
     title: String,
-    work_id: String,
+    work_title: String,
+    parent_deleted: bool,
 }
 struct TrashRevisionItem {
     id: String,
-    text_id: String,
+    text_title: String,
     created_at: String,
+    parent_deleted: bool,
 }
 struct TrashPerformanceItem {
     id: String,
@@ -867,26 +867,42 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
             title: w.title,
         })
         .collect();
-    let texts = editorial_store::list_trashed_texts(&state.db)
+    let mut texts = Vec::new();
+    for t in editorial_store::list_trashed_texts(&state.db)
         .await
         .unwrap_or_default()
-        .into_iter()
-        .map(|t| TrashTextItem {
+    {
+        let work_title = editorial_store::get_work(&state.db, &t.work_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|w| w.title)
+            .unwrap_or_else(|| t.work_id.clone());
+        texts.push(TrashTextItem {
             id: t.id,
             title: t.title,
-            work_id: t.work_id,
-        })
-        .collect();
-    let revisions = editorial_store::list_trashed_revisions(&state.db)
+            work_title,
+            parent_deleted: t.deleted_by_parent_id.is_some(),
+        });
+    }
+    let mut revisions = Vec::new();
+    for r in editorial_store::list_trashed_revisions(&state.db)
         .await
         .unwrap_or_default()
-        .into_iter()
-        .map(|r| TrashRevisionItem {
+    {
+        let text_title = editorial_store::get_text(&state.db, &r.text_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|t| t.title)
+            .unwrap_or_else(|| r.text_id.clone());
+        revisions.push(TrashRevisionItem {
             id: r.id,
-            text_id: r.text_id,
+            text_title,
             created_at: r.created_at,
-        })
-        .collect();
+            parent_deleted: r.deleted_by_parent_id.is_some(),
+        });
+    }
     let performances = crate::performance_store::list_performances(&state.db)
         .await
         .unwrap_or_default()

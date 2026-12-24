@@ -699,6 +699,107 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[tokio::test]
+    async fn private_parent_temporarily_overrides_descendant_visibility() {
+        let pool = test_pool().await;
+        let work = create_work(&pool, "W", "", Visibility::Public)
+            .await
+            .unwrap();
+        let text = create_text(&pool, &work.id, "T", "", Visibility::Public)
+            .await
+            .unwrap();
+        let public_rev = create_revision(
+            &pool,
+            &text.id,
+            "public",
+            RevisionSource::Manual,
+            None,
+            Some(Visibility::Public),
+        )
+        .await
+        .unwrap();
+        let private_rev = create_revision(
+            &pool,
+            &text.id,
+            "private",
+            RevisionSource::Manual,
+            None,
+            Some(Visibility::Private),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            effective_text_visibility(&pool, &text.id).await.unwrap(),
+            Visibility::Public
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &public_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Public
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &private_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Private
+        );
+
+        set_work_visibility(&pool, &work.id, Visibility::Private)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_text_visibility(&pool, &text.id).await.unwrap(),
+            Visibility::Private
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &public_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Private
+        );
+
+        set_work_visibility(&pool, &work.id, Visibility::Public)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_text_visibility(&pool, &text.id).await.unwrap(),
+            Visibility::Public
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &public_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Public
+        );
+        assert_eq!(
+            effective_revision_visibility(&pool, &private_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Private
+        );
+
+        set_text_visibility(&pool, &text.id, Visibility::Private)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_revision_visibility(&pool, &public_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Private
+        );
+        set_text_visibility(&pool, &text.id, Visibility::Public)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_revision_visibility(&pool, &public_rev.id)
+                .await
+                .unwrap(),
+            Visibility::Public
+        );
+    }
 }
 
 pub async fn set_work_visibility(

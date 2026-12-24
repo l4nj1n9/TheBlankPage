@@ -102,5 +102,6 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move text to trash</button>
   </form>
+  <p class="muted">Moving a text to the trash also moves its revisions to the trash. Revisions deleted independently stay deleted when the text is restored. Performances have a separate trash lifecycle.</p>
 </section>
 {% endblock %}

@@ -1887,4 +1887,60 @@ mod tests {
             assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
         }
     }
+
+    #[tokio::test]
+    async fn trash_page_shows_parent_titles_and_hides_independent_restore() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "Parent Work",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let text = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Child Text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_work(&state.db, &work.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state);
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author/trash")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("Parent Work"));
+        assert!(html.contains("Child Text (work Parent Work)"));
+        assert!(html.contains("Restore its work first"));
+        assert!(!html.contains(&format!("/author/texts/{}/restore", text.id)));
+    }
 }
