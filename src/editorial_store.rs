@@ -802,6 +802,58 @@ mod tests {
     }
 }
 
+pub async fn update_work(
+    pool: &SqlitePool,
+    id: &str,
+    title: &str,
+    description: &str,
+) -> Result<Work, EditorialError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(EditorialError::InvalidInput("title is required".into()));
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE works SET title=?1, description=?2, updated_at=?3 WHERE id=?4 AND deleted_at IS NULL",
+    )
+    .bind(title)
+    .bind(description)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    get_work(pool, id).await?.ok_or(EditorialError::NotFound)
+}
+
+pub async fn update_text(
+    pool: &SqlitePool,
+    id: &str,
+    title: &str,
+    description: &str,
+) -> Result<Text, EditorialError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(EditorialError::InvalidInput("title is required".into()));
+    }
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE texts SET title=?1, description=?2, updated_at=?3 WHERE id=?4 AND deleted_at IS NULL",
+    )
+    .bind(title)
+    .bind(description)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(EditorialError::NotFound);
+    }
+    get_text(pool, id).await?.ok_or(EditorialError::NotFound)
+}
+
 pub async fn set_work_visibility(
     pool: &SqlitePool,
     id: &str,

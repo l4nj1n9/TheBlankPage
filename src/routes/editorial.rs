@@ -115,6 +115,7 @@ struct WorkDetailTemplate {
     title: &'static str,
     work_id: String,
     work_title: String,
+    work_description: String,
     work_visibility: String,
     texts: Vec<TextItem>,
     csrf_token: String,
@@ -166,6 +167,7 @@ pub async fn work_page(
             title: "Work",
             work_id: work.id,
             work_title: work.title,
+            work_description: work.description,
             work_visibility: work.visibility.to_string(),
             texts: items,
             csrf_token: csrf,
@@ -221,6 +223,7 @@ struct TextDetailTemplate {
     text_id: String,
     work_id: String,
     text_title: String,
+    text_description: String,
     text_visibility: String,
     current_content: String,
     revisions: Vec<RevisionItem>,
@@ -304,6 +307,7 @@ pub async fn text_page(
             text_id: text.id,
             work_id: text.work_id,
             text_title: text.title,
+            text_description: text.description,
             text_visibility: text.visibility.to_string(),
             current_content,
             revisions: items,
@@ -373,6 +377,38 @@ pub struct VisibilityForm {
     pub csrf_token: String,
 }
 
+#[derive(Deserialize)]
+pub struct UpdateWorkForm {
+    pub title: String,
+    pub description: String,
+    pub csrf_token: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateTextForm {
+    pub title: String,
+    pub description: String,
+    pub csrf_token: String,
+}
+
+pub async fn update_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<UpdateWorkForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::update_work(&state.db, &id, &form.title, &form.description).await {
+        Ok(_) => Redirect::to(&format!("/author/works/{}", id)).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
 pub async fn set_work_visibility(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -395,6 +431,24 @@ pub async fn set_work_visibility(
         Err(e) => bad(e),
     }
 }
+pub async fn update_text(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<UpdateTextForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match editorial_store::update_text(&state.db, &id, &form.title, &form.description).await {
+        Ok(_) => Redirect::to(&format!("/author/texts/{}", id)).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
 pub async fn set_text_visibility(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -5,6 +5,16 @@
   <p class="eyebrow">Text</p>
   <h1>{{ text_title }}</h1>
   <p class="muted">Visibility: {{ text_visibility }} · <a href="/author/works/{{ work_id }}">Back to work</a></p>
+  {% if text_description != "" %}<p>{{ text_description }}</p>{% endif %}
+</section>
+<section class="form-card">
+  <h2>Text details</h2>
+  <form method="post" action="/author/texts/{{ text_id }}/update" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="title">Title</label><input id="title" name="title" type="text" required value="{{ text_title }}" /></div>
+    <div class="field"><label for="description">Description</label><textarea id="description" name="description" rows="3">{{ text_description }}</textarea></div>
+    <div class="form-actions"><button type="submit" class="btn-secondary">Save text</button></div>
+  </form>
 </section>
 
 <section class="form-card">

@@ -5,6 +5,16 @@
   <p class="eyebrow">Work</p>
   <h1>{{ work_title }}</h1>
   <p class="muted">Visibility: {{ work_visibility }}</p>
+  {% if work_description != "" %}<p>{{ work_description }}</p>{% endif %}
+</section>
+<section class="form-card">
+  <h2>Work details</h2>
+  <form method="post" action="/author/works/{{ work_id }}/update" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label for="title">Title</label><input id="title" name="title" type="text" required value="{{ work_title }}" /></div>
+    <div class="field"><label for="description">Description</label><textarea id="description" name="description" rows="3">{{ work_description }}</textarea></div>
+    <div class="form-actions"><button type="submit" class="btn-secondary">Save work</button></div>
+  </form>
 </section>
 <section class="form-card">
   <h2>Work settings</h2>

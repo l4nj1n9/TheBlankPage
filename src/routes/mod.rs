@@ -47,6 +47,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(editorial::works_page).post(editorial::create_work),
         )
         .route("/author/works/{id}", get(editorial::work_page))
+        .route("/author/works/{id}/update", post(editorial::update_work))
         .route("/author/works/{id}/texts", post(editorial::create_text))
         .route(
             "/author/works/{id}/visibility",
@@ -59,6 +60,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(editorial::purge_work_route),
         )
         .route("/author/texts/{id}", get(editorial::text_page))
+        .route("/author/texts/{id}/update", post(editorial::update_text))
         .route(
             "/author/texts/{id}/revisions",
             post(editorial::create_manual_revision),
@@ -1916,6 +1918,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn update_work_and_text_routes_require_auth_csrf_and_persist() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "Old W",
+            "old",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let text = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Old T",
+            "old",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/works/{}/update", work.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&title=New+W&description=desc+w"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/update", text.id))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&title=New+T&description=desc+t"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        let w = crate::editorial_store::get_work(&state.db, &work.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let t = crate::editorial_store::get_text(&state.db, &text.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(w.title, "New W");
+        assert_eq!(w.description, "desc w");
+        assert_eq!(t.title, "New T");
+        assert_eq!(t.description, "desc t");
     }
 
     #[tokio::test]
