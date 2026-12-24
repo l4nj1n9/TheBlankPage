@@ -96,6 +96,13 @@ pub async fn login_post(
                     header::SET_COOKIE,
                     auth::session_cookie(&token).parse().unwrap(),
                 );
+                // Rotate CSRF token on authentication.
+                h.append(
+                    header::SET_COOKIE,
+                    auth::csrf_cookie(&auth::generate_csrf_token())
+                        .parse()
+                        .unwrap(),
+                );
                 (h, Redirect::to("/author")).into_response()
             }
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -303,6 +310,13 @@ pub async fn setup_post(
                 h.insert(
                     header::SET_COOKIE,
                     auth::session_cookie(&token).parse().unwrap(),
+                );
+                // Rotate CSRF token on authentication.
+                h.append(
+                    header::SET_COOKIE,
+                    auth::csrf_cookie(&auth::generate_csrf_token())
+                        .parse()
+                        .unwrap(),
                 );
                 (h, Redirect::to("/author")).into_response()
             }

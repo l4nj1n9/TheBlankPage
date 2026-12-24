@@ -57,6 +57,9 @@ async fn main() {
             {
                 tracing::error!(%err, "rate limit prune failed");
             }
+            if let Err(err) = the_blank_page::auth::prune_sessions(&tick_pool).await {
+                tracing::error!(%err, "session prune failed");
+            }
 
             match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await
             {

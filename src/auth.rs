@@ -112,6 +112,15 @@ pub async fn delete_session(pool: &SqlitePool, token: &str) -> Result<(), sqlx::
     Ok(())
 }
 
+/// Remove expired sessions to keep the table bounded.
+pub async fn prune_sessions(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query("DELETE FROM author_sessions WHERE expires_at < ?1")
+        .bind(now_str())
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn user_from_token(
     pool: &SqlitePool,
     token: &str,
@@ -310,5 +319,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn prune_sessions_removes_only_expired() {
+        let pool = test_pool().await;
+        create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let ok = verify_login(&pool, "alice", "secret-pass")
+            .await
+            .unwrap()
+            .unwrap();
+        let live = create_session(&pool, &ok.author_id).await.unwrap();
+        let expired = create_session(&pool, &ok.author_id).await.unwrap();
+        sqlx::query("UPDATE author_sessions SET expires_at=?1 WHERE token=?2")
+            .bind("2000-01-01T00:00:00Z")
+            .bind(&expired)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(prune_sessions(&pool).await.unwrap(), 1);
+        assert!(user_from_token(&pool, &expired).await.unwrap().is_none());
+        assert!(user_from_token(&pool, &live).await.unwrap().is_some());
     }
 }
