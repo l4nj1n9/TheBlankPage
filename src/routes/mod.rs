@@ -218,6 +218,7 @@ mod tests {
                 static_dir: "static".into(),
                 unbounded_disconnect_grace_seconds: 120,
                 cookie_secure: false,
+                trust_proxy: false,
             },
         }
     }
@@ -1851,5 +1852,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn trusted_proxy_isolates_rate_limits_per_client_ip() {
+        let mut state = test_state().await;
+        state.config.trust_proxy = true;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let body = format!("username=alice&password=wrong&csrf_token={csrf}");
+        let app = test_router(state);
+        for ip in ["203.0.113.1", "203.0.113.2"] {
+            let mut statuses = Vec::new();
+            for _ in 0..11 {
+                let res = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/login")
+                            .header("content-type", "application/x-www-form-urlencoded")
+                            .header("cookie", format!("tbp_csrf={csrf}"))
+                            .header("x-forwarded-for", ip)
+                            .body(Body::from(body.clone()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                statuses.push(res.status());
+            }
+            assert_eq!(&statuses[..10], &[StatusCode::OK; 10]); // login error page
+            assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+        }
     }
 }

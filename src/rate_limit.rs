@@ -1,7 +1,24 @@
 //! Durable SQLite-backed rate limiting (survives server restarts).
 
+use axum::http::HeaderMap;
 use sqlx::SqlitePool;
 use std::time::Duration;
+
+/// Client identifier for rate-limit keys. Only trust forwarding headers when
+/// explicitly enabled; otherwise all requests share the local bucket.
+pub fn client_ip(headers: &HeaderMap, trust_proxy: bool) -> String {
+    if trust_proxy {
+        for name in ["x-forwarded-for", "x-real-ip"] {
+            if let Some(raw) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                let first = raw.split(',').next().unwrap_or("").trim();
+                if first.parse::<std::net::IpAddr>().is_ok() {
+                    return first.to_string();
+                }
+            }
+        }
+    }
+    "local".to_string()
+}
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -61,6 +78,16 @@ mod tests {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         pool
+    }
+
+    #[test]
+    fn client_ip_requires_trust_proxy_and_validates_header() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "203.0.113.5, 10.0.0.1".parse().unwrap());
+        assert_eq!(client_ip(&h, false), "local");
+        assert_eq!(client_ip(&h, true), "203.0.113.5");
+        h.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
+        assert_eq!(client_ip(&h, true), "local");
     }
 
     #[tokio::test]

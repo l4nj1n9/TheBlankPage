@@ -10,6 +10,8 @@ pub struct Config {
     pub static_dir: PathBuf,
     pub unbounded_disconnect_grace_seconds: u64,
     pub cookie_secure: bool,
+    /// Trust X-Forwarded-For / X-Real-IP from a reverse proxy for rate-limit keys.
+    pub trust_proxy: bool,
 }
 
 impl Config {
@@ -29,10 +31,14 @@ impl Config {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(120);
-        let cookie_secure = env::var("COOKIE_SECURE")
-            .ok()
-            .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(false);
+        let flag = |key: &str| {
+            env::var(key)
+                .ok()
+                .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                .unwrap_or(false)
+        };
+        let cookie_secure = flag("COOKIE_SECURE");
+        let trust_proxy = flag("TRUST_PROXY");
 
         Self {
             host,
@@ -41,6 +47,7 @@ impl Config {
             static_dir,
             unbounded_disconnect_grace_seconds,
             cookie_secure,
+            trust_proxy,
         }
     }
 
@@ -70,6 +77,7 @@ mod tests {
             static_dir: "static".into(),
             unbounded_disconnect_grace_seconds: 120,
             cookie_secure: false,
+            trust_proxy: false,
         };
         assert_eq!(cfg.bind_addr(), "127.0.0.1:3000");
         assert_eq!(cfg.static_dir.as_os_str(), "static");

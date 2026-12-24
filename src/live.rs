@@ -31,6 +31,18 @@ impl AppState {
                 (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
             })
     }
+
+    /// Rate-limit key scoped to the client IP (only when TRUST_PROXY is enabled).
+    pub async fn check_rate_for(
+        &self,
+        headers: &axum::http::HeaderMap,
+        scope: &str,
+        max: u32,
+        window: std::time::Duration,
+    ) -> Result<bool, axum::response::Response> {
+        let ip = crate::rate_limit::client_ip(headers, self.config.trust_proxy);
+        self.check_rate(&format!("{scope}:{ip}"), max, window).await
+    }
 }
 
 pub struct LiveHub {

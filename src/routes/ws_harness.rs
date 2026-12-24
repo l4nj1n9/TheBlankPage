@@ -21,6 +21,7 @@ pub async fn test_state() -> AppState {
             static_dir: "static".into(),
             unbounded_disconnect_grace_seconds: 120,
             cookie_secure: false,
+            trust_proxy: false,
         },
     }
 }

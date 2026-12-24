@@ -70,7 +70,12 @@ pub async fn login_post(
     }
     let rate_key = format!("login:{}", form.username.trim().to_lowercase());
     match state
-        .check_rate(&rate_key, 10, std::time::Duration::from_secs(15 * 60))
+        .check_rate_for(
+            &headers,
+            &rate_key,
+            10,
+            std::time::Duration::from_secs(15 * 60),
+        )
         .await
     {
         Ok(true) => {}
@@ -175,7 +180,12 @@ pub async fn setup_post(
     Form(form): Form<SetupForm>,
 ) -> Response {
     match state
-        .check_rate("setup", 10, std::time::Duration::from_secs(15 * 60))
+        .check_rate_for(
+            &headers,
+            "setup",
+            10,
+            std::time::Duration::from_secs(15 * 60),
+        )
         .await
     {
         Ok(true) => {}
@@ -396,7 +406,8 @@ pub async fn forgot_password_post(
         return r;
     }
     match state
-        .check_rate(
+        .check_rate_for(
+            &headers,
             &format!("forgot:{}", form.username.trim().to_lowercase()),
             5,
             std::time::Duration::from_secs(15 * 60),

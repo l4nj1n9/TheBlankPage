@@ -365,7 +365,8 @@ pub async fn test_smtp_api(
         Ok(false) => {
             // Setup mode: allow unauthenticated test, but rate-limit to prevent abuse.
             match state
-                .check_rate(
+                .check_rate_for(
+                    &headers,
                     "smtp_test_setup",
                     5,
                     std::time::Duration::from_secs(15 * 60),

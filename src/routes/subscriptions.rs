@@ -44,7 +44,8 @@ pub async fn subscribe(
         }
     }
     match state
-        .check_rate(
+        .check_rate_for(
+            &headers,
             &format!("subscribe:{}", email),
             3,
             std::time::Duration::from_secs(15 * 60),
@@ -119,6 +120,7 @@ pub struct PushSubscribeForm {
 
 pub async fn push_subscribe(
     State(state): State<AppState>,
+    headers: HeaderMap,
     axum::Json(form): axum::Json<PushSubscribeForm>,
 ) -> Response {
     let endpoint = form.endpoint.trim();
@@ -134,7 +136,8 @@ pub async fn push_subscribe(
         return (StatusCode::BAD_REQUEST, "invalid subscription").into_response();
     }
     match state
-        .check_rate(
+        .check_rate_for(
+            &headers,
             &format!("push:{}", endpoint),
             10,
             std::time::Duration::from_secs(15 * 60),
