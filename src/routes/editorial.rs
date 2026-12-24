@@ -600,6 +600,19 @@ pub async fn empty_trash(
     if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
+    // Performances have a separate lifecycle; emptying trash purges them too.
+    let trashed_perfs = match crate::performance_store::list_performances(&state.db).await {
+        Ok(v) => v,
+        Err(e) => return bad(e),
+    };
+    for p in trashed_perfs
+        .into_iter()
+        .filter(|p| p.status == crate::performance::PerformanceStatus::Trashed)
+    {
+        if let Err(e) = crate::performance_store::purge_performance(&state.db, &p.id).await {
+            return bad(e);
+        }
+    }
     match editorial_store::empty_trash(&state.db).await {
         Ok(_) => Redirect::to("/author/trash").into_response(),
         Err(e) => bad(e),

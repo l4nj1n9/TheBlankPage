@@ -1919,6 +1919,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_trash_purges_editorial_items_and_trashed_performances() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "W",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let text = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let rev = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "c",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_work(&state.db, &work.id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::trash_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/trash/empty")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        let w: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works WHERE id=?1")
+            .bind(&work.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let t: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM texts WHERE id=?1")
+            .bind(&text.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let r: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM revisions WHERE id=?1")
+            .bind(&rev.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let p: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE id=?1")
+            .bind(&perf.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!((w, t, r, p), (0, 0, 0, 0));
+    }
+
+    #[tokio::test]
     async fn trusted_proxy_isolates_rate_limits_per_client_ip() {
         let mut state = test_state().await;
         state.config.trust_proxy = true;
