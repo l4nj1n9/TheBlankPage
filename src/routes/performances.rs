@@ -465,6 +465,24 @@ pub async fn trash_performance(
     }
 }
 
+pub async fn purge_performance(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match performance_store::purge_performance(&state.db, &id).await {
+        Ok(_) => Redirect::to("/author/trash").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
 pub async fn restore_performance(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,

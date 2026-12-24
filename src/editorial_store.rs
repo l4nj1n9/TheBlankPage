@@ -718,9 +718,48 @@ pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), Editori
     Ok(())
 }
 
+/// Detach surviving performances from texts that are about to be permanently deleted.
+/// Performances have an independent lifecycle (spec §7.5); they are not silently deleted.
+async fn detach_performances_from_trashed_texts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE deleted_at IS NOT NULL)",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn detach_performances_from_trashed_texts_of_work(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    work_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)",
+    )
+    .bind(work_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn detach_performances_from_text(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    text_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE performances SET text_id=NULL WHERE text_id=?1")
+        .bind(text_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
-    // Delete trashed editorial objects. Performances have a separate lifecycle.
+    // Delete trashed editorial objects. Performances have a separate lifecycle,
+    // but their text_id FK must be detached before texts disappear.
+    detach_performances_from_trashed_texts(&mut tx).await?;
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
         .execute(&mut *tx)
         .await?;
@@ -745,6 +784,7 @@ pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    detach_performances_from_trashed_texts_of_work(&mut tx, id).await?;
     // Delete children first to satisfy FK constraints.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL AND text_id IN (SELECT id FROM texts WHERE work_id=?1)")
         .bind(id)
@@ -776,6 +816,7 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    detach_performances_from_text(&mut tx, id).await?;
     sqlx::query("DELETE FROM revisions WHERE text_id=?1 AND deleted_at IS NOT NULL")
         .bind(id)
         .execute(&mut *tx)
@@ -791,15 +832,21 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     Ok(())
 }
 
-/// Permanently delete a trashed revision.
+/// Permanently delete a trashed revision. Its originating performance is untouched.
 pub async fn purge_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
+    let mut tx = pool.begin().await?;
     let res = sqlx::query("DELETE FROM revisions WHERE id=?1 AND deleted_at IS NOT NULL")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
+    sqlx::query("UPDATE texts SET current_revision_id=NULL WHERE current_revision_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

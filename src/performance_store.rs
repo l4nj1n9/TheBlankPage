@@ -425,6 +425,50 @@ pub async fn trash_performance(
         .ok_or(PerformanceError::NotFound)
 }
 
+/// Permanently delete a trashed performance.
+///
+/// Spec §7.5: a surviving revision must not be silently deleted merely because
+/// its originating performance was permanently deleted. Its provenance link is
+/// detached instead; the revision's content and publication preference remain.
+pub async fn purge_performance(pool: &SqlitePool, id: &str) -> Result<(), PerformanceError> {
+    let mut tx = pool.begin().await?;
+    let log_id: Option<String> =
+        sqlx::query_scalar("SELECT log_id FROM performances WHERE id=?1 AND status='trashed'")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(log_id) = log_id else {
+        return Err(PerformanceError::NotFound);
+    };
+    // Detach provenance on revisions that survived this performance before deleting it.
+    sqlx::query("UPDATE revisions SET performance_id=NULL WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let res = sqlx::query("DELETE FROM performances WHERE id=?1 AND status='trashed'")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::NotFound);
+    }
+    // Remove the performance's event log, snapshots and performance-specific subscriptions.
+    sqlx::query("DELETE FROM event_log_events WHERE log_id=?1")
+        .bind(&log_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM performance_snapshots WHERE log_id=?1")
+        .bind(&log_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM subscriptions WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn restore_performance(
     pool: &SqlitePool,
     id: &str,
@@ -923,5 +967,124 @@ mod tests {
         start_performance(&pool, &a.id).await.unwrap();
         let err = start_performance(&pool, &b.id).await.unwrap_err();
         assert!(matches!(err, PerformanceError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn purge_performance_preserves_surviving_revision_and_detaches_provenance() {
+        let pool = test_pool().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let perf = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let rev = crate::editorial_store::create_revision(
+            &pool,
+            &text.id,
+            "hello",
+            crate::editorial::RevisionSource::Performance,
+            Some(&perf.id),
+            None,
+        )
+        .await
+        .unwrap();
+        crate::events::store::append_event(
+            &pool,
+            &perf.log_id,
+            &crate::events::EventEnvelope {
+                event_id: "e1".into(),
+                schema_version: 2,
+                seq: 1,
+                t_ms: 1,
+                client_ts_ms: None,
+                kind: crate::events::EventKind::EditorStart,
+                payload: crate::events::EventPayload::EditorStart,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(purge_performance(&pool, &perf.id).await.is_err());
+        trash_performance(&pool, &perf.id).await.unwrap();
+        purge_performance(&pool, &perf.id).await.unwrap();
+
+        let surviving = crate::editorial_store::get_revision(&pool, &rev.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(surviving.content_text, "hello");
+        assert_eq!(surviving.performance_id, None);
+        let events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id=?1")
+                .bind(&perf.log_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(events, 0);
+    }
+
+    #[tokio::test]
+    async fn purging_text_detaches_surviving_performance() {
+        let pool = test_pool().await;
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "T",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let perf = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "P".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_text(&pool, &text.id)
+            .await
+            .unwrap();
+        crate::editorial_store::purge_text(&pool, &text.id)
+            .await
+            .unwrap();
+
+        let surviving = get_performance(&pool, &perf.id).await.unwrap().unwrap();
+        assert_eq!(surviving.text_id, None);
     }
 }
