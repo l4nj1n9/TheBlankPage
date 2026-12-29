@@ -2734,4 +2734,159 @@ mod tests {
             "https://env.example/base"
         );
     }
+
+    #[tokio::test]
+    async fn feeds_expose_only_public_items_with_absolute_urls_and_valid_syntax() {
+        let state = test_state().await;
+        crate::auth::create_author(
+            &state.db,
+            "alice",
+            "secret-pass",
+            "a@b.c",
+            "Alice",
+            "My Site",
+        )
+        .await
+        .unwrap();
+        let make = |title: &str,
+                    desc: &str,
+                    start: Option<&str>,
+                    dur: Option<i64>,
+                    published: bool,
+                    scheduled: bool| {
+            let db = state.db.clone();
+            let input = crate::performance::CreatePerformanceInput {
+                title: title.to_string(),
+                description: Some(desc.to_string()),
+                planned_start_at: start.map(|s| s.to_string()),
+                planned_duration_minutes: dur,
+                target_kind: None,
+                target_value: None,
+                published: Some(published),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(scheduled),
+                text_id: None,
+            };
+            async move {
+                crate::performance_store::create_performance(&db, input)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let completed_pub = make(
+            "PubPerf",
+            "Done & dusted",
+            Some("2026-12-28T10:00:00Z"),
+            Some(30),
+            true,
+            true,
+        )
+        .await;
+        crate::performance_store::start_performance(&state.db, &completed_pub.id)
+            .await
+            .unwrap();
+        crate::performance_store::end_performance(&state.db, &completed_pub.id)
+            .await
+            .unwrap();
+
+        let completed_priv = make(
+            "SecretPerf",
+            "hidden",
+            Some("2026-12-27T10:00:00Z"),
+            Some(30),
+            false,
+            true,
+        )
+        .await;
+        crate::performance_store::start_performance(&state.db, &completed_priv.id)
+            .await
+            .unwrap();
+        crate::performance_store::end_performance(&state.db, &completed_priv.id)
+            .await
+            .unwrap();
+
+        let scheduled_pub = make(
+            "Future;Perf,1",
+            "Line1\nLine2",
+            Some("2027-01-10T09:30:00.000Z"),
+            Some(60),
+            true,
+            true,
+        )
+        .await;
+        let scheduled_priv = make(
+            "PrivateFuture",
+            "no",
+            Some("2027-01-11T09:30:00Z"),
+            Some(60),
+            false,
+            true,
+        )
+        .await;
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/feed.xml")
+                    .header("host", "feeds.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let xml = String::from_utf8_lossy(&body);
+        assert!(xml.contains("<title>My Site</title>"), "{xml}");
+        assert!(
+            xml.contains(&format!(
+                "http://feeds.example/performances/{}",
+                completed_pub.id
+            )),
+            "{xml}"
+        );
+        assert!(xml.contains("isPermaLink=\"true\""));
+        assert!(xml.contains(" GMT</pubDate>"), "{xml}");
+        assert!(xml.contains("Done &amp; dusted"), "{xml}");
+        assert!(!xml.contains("SecretPerf"), "{xml}");
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/calendar.ics")
+                    .header("host", "feeds.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ics = String::from_utf8_lossy(&body);
+        assert!(ics.contains("DTSTAMP:"), "{ics}");
+        assert!(ics.contains("DTSTART:20270110T093000Z"), "{ics}");
+        assert!(ics.contains("DTEND:20270110T103000Z"), "{ics}");
+        assert!(ics.contains(r"SUMMARY:Future\;Perf\,1"), "{ics}");
+        assert!(ics.contains(r"DESCRIPTION:Line1\nLine2"), "{ics}");
+        assert!(
+            ics.contains(&format!(
+                "URL:http://feeds.example/performances/{}",
+                scheduled_pub.id
+            )),
+            "{ics}"
+        );
+        assert!(!ics.contains("PrivateFuture"), "{ics}");
+        assert!(!ics.contains("PubPerf"), "{ics}");
+        assert!(!ics.contains(&scheduled_priv.id.to_string()), "{ics}");
+    }
 }
