@@ -28,6 +28,15 @@ struct SettingsTemplate {
     show_repo_link: bool,
     new_revision_default_visibility: String,
     public_base_url: String,
+    mail_queue_pending: i64,
+    mail_queue_dead: i64,
+    mail_dead_letters: Vec<MailDeadItem>,
+}
+
+struct MailDeadItem {
+    to_email: String,
+    subject: String,
+    last_error: String,
 }
 
 #[derive(Clone)]
@@ -101,7 +110,8 @@ async fn load_author(pool: &sqlx::SqlitePool) -> Result<AuthorRow, String> {
     })
 }
 
-fn render_page(
+async fn render_page(
+    state: &AppState,
     h: HeaderMap,
     s: SettingsRow,
     a: AuthorRow,
@@ -109,6 +119,19 @@ fn render_page(
     error: String,
     message: String,
 ) -> Response {
+    let (mail_queue_pending, mail_queue_dead) = crate::mail::mail_queue_counts(&state.db)
+        .await
+        .unwrap_or((0, 0));
+    let mail_dead_letters = crate::mail::list_dead_letters(&state.db, 10)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| MailDeadItem {
+            to_email: d.to_email,
+            subject: d.subject,
+            last_error: d.last_error,
+        })
+        .collect();
     (
         h,
         Html(
@@ -132,6 +155,9 @@ fn render_page(
                 show_repo_link: s.show_repo_link,
                 new_revision_default_visibility: s.new_revision_default_visibility,
                 public_base_url: s.public_base_url,
+                mail_queue_pending,
+                mail_queue_dead,
+                mail_dead_letters,
             }
             .render()
             .unwrap_or_default(),
@@ -175,7 +201,7 @@ pub async fn page(
         Some("base_url") => "Invalid public base URL. Use an absolute http(s) URL such as https://example.com (without query string).".into(),
         _ => String::new(),
     };
-    render_page(h, s, a, csrf, error, message)
+    render_page(&state, h, s, a, csrf, error, message).await
 }
 
 #[derive(Deserialize)]
@@ -390,7 +416,7 @@ pub async fn test_smtp(
         Ok(_) => (String::new(), "SMTP test sent successfully.".into()),
         Err(e) => (format!("SMTP test failed: {e}"), String::new()),
     };
-    render_page(h, s, a, csrf, error, message)
+    render_page(&state, h, s, a, csrf, error, message).await
 }
 
 #[derive(Deserialize)]
@@ -414,6 +440,46 @@ pub struct SmtpTestJson {
     pub smtp_password: String,
     pub smtp_from: String,
     pub smtp_tls: String,
+}
+
+#[derive(Deserialize)]
+pub struct MailQueueActionForm {
+    pub csrf_token: String,
+}
+
+pub async fn retry_failed_mail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<MailQueueActionForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    if let Err(e) = crate::mail::retry_dead_letters(&state.db).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    crate::mail::trigger_mail_drain(state.db.clone());
+    Redirect::to("/author/settings").into_response()
+}
+
+pub async fn clear_failed_mail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<MailQueueActionForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    if let Err(e) = crate::mail::clear_dead_letters(&state.db).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    Redirect::to("/author/settings").into_response()
 }
 
 pub async fn test_smtp_api(

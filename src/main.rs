@@ -61,6 +61,14 @@ async fn main() {
                 tracing::error!(%err, "session prune failed");
             }
 
+            match the_blank_page::mail::run_mail_queue(&tick_pool).await {
+                Ok((sent, failed)) if sent + failed > 0 => {
+                    tracing::info!(sent, failed_attempts = failed, "mail queue processed");
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!(%err, "mail queue tick failed"),
+            }
+
             match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await
             {
                 Ok(0) => {}

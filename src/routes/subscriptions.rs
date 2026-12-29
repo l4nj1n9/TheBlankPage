@@ -235,7 +235,7 @@ pub async fn subscribe(
 
     let redirect_to = safe_return_to(form.return_to.as_deref());
     let smtp = crate::mail::load_settings(&state.db).await.ok();
-    let Some(smtp) = smtp.filter(|s| s.is_configured()) else {
+    let Some(_smtp) = smtp.filter(|s| s.is_configured()) else {
         // Without SMTP, a confirmation email can never arrive; do not create dead
         // unconfirmed rows and be transparent with the visitor.
         return render_result(
@@ -332,7 +332,12 @@ pub async fn subscribe(
         let body = format!(
             "Please confirm your subscription to The Blank Page.\n\nConfirm (valid for 72 hours): {base_url}/subscribe/confirm?token={token}\n\nIf you did not request this, ignore this email."
         );
-        crate::mail::spawn_send_mail(smtp, email, "Confirm your subscription".into(), body);
+        crate::mail::spawn_queue_mail(
+            state.db.clone(),
+            email,
+            "Confirm your subscription".into(),
+            body,
+        );
     }
 
     // Uniform redirect whether newly subscribed, pending confirmation, or already
@@ -558,11 +563,22 @@ pub async fn unsubscribe_post(
         Err(r) => return r,
     }
 
+    // Unsubscribing from any link stops ALL active subscriptions for that address,
+    // so a user subscribed to both "all" and a single performance never keeps
+    // receiving emails after opting out.
+    let owner: String =
+        sqlx::query_scalar("SELECT email FROM subscriptions WHERE unsubscribe_token=?1 LIMIT 1")
+            .bind(&token)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
     if let Err(e) = sqlx::query(
-        "UPDATE subscriptions SET unsubscribed_at=?1, confirm_token=NULL WHERE unsubscribe_token=?2",
+        "UPDATE subscriptions SET unsubscribed_at=?1, confirm_token=NULL WHERE ?2 != '' AND lower(email)=lower(?2) AND unsubscribed_at IS NULL",
     )
     .bind(now_rfc3339())
-    .bind(&token)
+    .bind(&owner)
     .execute(&state.db)
     .await
     {

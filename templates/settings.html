@@ -61,6 +61,26 @@
     </div>
   </form>
 </section>
+<section class="form-card" aria-label="Email delivery queue">
+  <h2>Email delivery queue</h2>
+  <p class="muted">Pending or retrying: {{ mail_queue_pending }} · Failed permanently: {{ mail_queue_dead }}</p>
+  <p class="help">Outgoing emails are stored in the database and sent in the background. On SMTP failure they are retried after 1 minute, 5 minutes, 30 minutes and 2 hours before being marked failed.</p>
+  {% if !mail_dead_letters.is_empty() %}
+  <ul>
+    {% for d in mail_dead_letters %}
+    <li><strong>{{ d.to_email }}</strong> — {{ d.subject }}<br /><span class="muted">{{ d.last_error }}</span></li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="/author/mail-queue/retry" style="display:inline-block;margin-right:.5rem;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Retry failed emails</button>
+  </form>
+  <form method="post" action="/author/mail-queue/clear" style="display:inline-block;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Discard failed emails</button>
+  </form>
+  {% endif %}
+</section>
 <script>
 (() => {
   const tz = document.getElementById('timezone');

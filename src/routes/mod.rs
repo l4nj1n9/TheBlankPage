@@ -110,6 +110,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author", get(pages::author_dashboard))
         .route("/author/settings", get(settings::page).post(settings::save))
         .route("/author/settings/test-smtp", post(settings::test_smtp))
+        .route(
+            "/author/mail-queue/retry",
+            post(settings::retry_failed_mail),
+        )
+        .route(
+            "/author/mail-queue/clear",
+            post(settings::clear_failed_mail),
+        )
         .route("/api/smtp/test", post(settings::test_smtp_api))
         .route(
             "/author/works",
@@ -1899,6 +1907,179 @@ mod tests {
                 .unwrap();
         assert_eq!(active_count, 1);
         assert_eq!(total_count, 2);
+
+        // Also subscribe the same address to "all" (confirmed) and verify that
+        // unsubscribing with ONE link unsubscribes BOTH lists.
+        let now_s = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO subscriptions (id, email, kind, performance_id, created_at, confirmed, unsubscribe_token, confirm_token) VALUES ('allrow1', 'fan@example.com', 'all', NULL, ?1, 1, 'all_unsub_token_123', NULL)",
+        )
+        .bind(&now_s)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let new_unsub_tok: String = sqlx::query_scalar("SELECT unsubscribe_token FROM subscriptions WHERE email='fan@example.com' AND unsubscribed_at IS NULL")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/unsubscribe")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("token={new_unsub_tok}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let still_active_all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions WHERE email='fan@example.com' AND unsubscribed_at IS NULL")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            still_active_all, 0,
+            "unsubscribe must stop all lists for that email"
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_queue_admin_actions_require_auth_csrf_and_manage_dead_letters() {
+        let state = test_state().await; // SMTP unconfigured -> background drain is a no-op
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        // Insert one dead letter and one pending message.
+        crate::mail::enqueue_mail(&state.db, "a@example.com", "S1", "B1", None)
+            .await
+            .unwrap();
+        crate::mail::enqueue_mail(&state.db, "b@example.com", "S2", "B2", None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE mail_queue SET attempts=5 WHERE to_email='a@example.com'")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::mail::mail_queue_counts(&state.db).await.unwrap(),
+            (1, 1)
+        );
+
+        let app = test_router(state.clone());
+        // Unauthenticated POST redirects to login.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/mail-queue/retry")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/login")
+        );
+
+        // Wrong CSRF rejected with 403.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/mail-queue/retry")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("csrf_token=wrong"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            crate::mail::mail_queue_counts(&state.db).await.unwrap(),
+            (1, 1)
+        );
+
+        // Settings page shows queue counts.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/author/settings")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8(html.to_vec()).unwrap();
+        assert!(html.contains("Pending or retrying: 1 · Failed permanently: 1"));
+
+        // Authenticated + CSRF retry resets dead letter to pending.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/mail-queue/retry")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::mail::mail_queue_counts(&state.db).await.unwrap(),
+            (2, 0)
+        );
+
+        // Push it back to dead and clear via HTTP.
+        sqlx::query("UPDATE mail_queue SET attempts=5 WHERE to_email='a@example.com'")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/mail-queue/clear")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::mail::mail_queue_counts(&state.db).await.unwrap(),
+            (1, 0)
+        );
     }
 
     #[tokio::test]

@@ -170,6 +170,10 @@ pub async fn user_from_token(
     pool: &SqlitePool,
     token: &str,
 ) -> Result<Option<AuthUser>, sqlx::Error> {
+    // Session tokens are 64 hex chars; reject obviously malformed tokens early.
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
     let row = sqlx::query(
         "SELECT a.id, a.username, s.expires_at FROM author_sessions s JOIN author a ON a.id=s.author_id WHERE s.token=?1"
     ).bind(token).fetch_optional(pool).await?;
@@ -178,8 +182,10 @@ pub async fn user_from_token(
     };
     use sqlx::Row;
     let expires_at: String = row.get("expires_at");
-    if let Ok(exp) = OffsetDateTime::parse(&expires_at, &Rfc3339) {
-        if exp < now() {
+    // Fail closed: an expired OR unparsable expiry timestamp invalidates the session.
+    match OffsetDateTime::parse(&expires_at, &Rfc3339) {
+        Ok(exp) if exp > now() => {}
+        _ => {
             let _ = delete_session(pool, token).await;
             return Ok(None);
         }
@@ -232,14 +238,14 @@ pub fn generate_csrf_token() -> String {
 
 pub fn csrf_cookie(token: &str) -> String {
     format!(
-        "{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age=604800{}",
+        "{CSRF_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}",
         cookie_secure_flag()
     )
 }
 
 pub fn clear_csrf_cookie() -> String {
     format!(
-        "{CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0{}",
+        "{CSRF_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
         cookie_secure_flag()
     )
 }
@@ -311,6 +317,53 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_static("tbp_csrf=a"));
         assert!(check_csrf(&headers, "b").is_err());
+    }
+
+    #[tokio::test]
+    async fn session_validation_fails_closed_on_malformed_expiry() {
+        let pool = test_pool().await;
+        create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let token = create_session(&pool, &author_id).await.unwrap();
+        assert!(user_from_token(&pool, &token).await.unwrap().is_some());
+
+        // Corrupt the expiry format: session must be rejected and deleted.
+        sqlx::query("UPDATE author_sessions SET expires_at='not-a-date' WHERE token=?1")
+            .bind(&token)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(user_from_token(&pool, &token).await.unwrap().is_none());
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM author_sessions WHERE token=?1")
+                .bind(&token)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+
+        // Malformed token strings are rejected without touching storage.
+        assert!(user_from_token(&pool, "short").await.unwrap().is_none());
+        assert!(
+            user_from_token(&pool, &"z".repeat(64))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn csrf_cookie_is_httponly_and_same_site() {
+        let c = csrf_cookie("tok");
+        assert!(c.contains("HttpOnly"), "{c}");
+        assert!(c.contains("SameSite=Lax"), "{c}");
+        let cc = clear_csrf_cookie();
+        assert!(cc.contains("HttpOnly"), "{cc}");
     }
 
     #[test]
