@@ -17,6 +17,23 @@ use axum::routing::{get, post};
 use tower_http::services::ServeDir;
 
 async fn security_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let has_author_session = req
+        .headers()
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|c| {
+            c.split(';')
+                .any(|part| part.trim().starts_with("tbp_author="))
+        })
+        .unwrap_or(false);
+    let sensitive_path = path.starts_with("/author")
+        || path.starts_with("/api/")
+        || matches!(
+            path.as_str(),
+            "/login" | "/setup" | "/forgot-password" | "/reset-password" | "/logout"
+        );
+
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.entry(axum::http::header::X_CONTENT_TYPE_OPTIONS)
@@ -29,6 +46,26 @@ async fn security_headers(req: Request, next: Next) -> Response {
         .or_insert(axum::http::HeaderValue::from_static(
             "camera=(), microphone=(), geolocation=()",
         ));
+    // Non-breaking CSP directives: restrict framing, base tag injection and plugins
+    // without blocking the inline scripts/styles used by existing templates.
+    h.entry(axum::http::HeaderName::from_static(
+        "content-security-policy",
+    ))
+    .or_insert(axum::http::HeaderValue::from_static(
+        "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+    ));
+    if sensitive_path {
+        h.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    } else if has_author_session && !path.starts_with("/static/") {
+        // Never let shared caches serve an author-personalized response to anyone else.
+        h.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, no-cache"),
+        );
+    }
     res
 }
 
@@ -2341,6 +2378,40 @@ mod tests {
         );
         assert_eq!(res.headers().get("x-frame-options").unwrap(), "DENY");
         assert_eq!(res.headers().get("referrer-policy").unwrap(), "same-origin");
+        assert_eq!(
+            res.headers().get("content-security-policy").unwrap(),
+            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+        );
+        assert!(res.headers().get("cache-control").is_none());
+    }
+
+    #[tokio::test]
+    async fn private_and_authenticated_routes_disable_shared_caching() {
+        let state = test_state().await;
+        for (uri, cookie, expected_cache) in [
+            ("/login", None, Some("no-store")),
+            ("/author", None, Some("no-store")),
+            ("/author", Some("tbp_author=tok"), Some("no-store")),
+            ("/api/logs/whatever/events", None, Some("no-store")),
+            ("/health", Some("tbp_author=tok"), Some("private, no-cache")),
+            ("/health", None, None),
+        ] {
+            let app = test_router(state.clone());
+            let mut b = Request::builder().uri(uri);
+            if let Some(c) = cookie {
+                b = b.header("cookie", c);
+            }
+            let res = app.oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+            let got = res
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_string());
+            assert_eq!(
+                got.as_deref(),
+                expected_cache,
+                "uri={uri} cookie={cookie:?}"
+            );
+        }
     }
 
     #[tokio::test]
