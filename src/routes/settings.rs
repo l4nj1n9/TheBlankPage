@@ -270,10 +270,10 @@ pub async fn save(
             };
             use sqlx::Row;
             let hash_existing: String = row.get("password_hash");
-            if !crate::auth::verify_password(&current_pw, &hash_existing) {
+            if !crate::auth::verify_password_async(current_pw, hash_existing).await {
                 return Redirect::to("/author/settings?err=current").into_response();
             }
-            if let Ok(hash) = crate::auth::hash_password(&pw) {
+            if let Ok(hash) = crate::auth::hash_password_async(pw).await {
                 let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=(SELECT id FROM author LIMIT 1)").bind(hash).bind(&now).execute(&state.db).await;
             }
         }

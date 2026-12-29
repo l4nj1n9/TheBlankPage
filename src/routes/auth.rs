@@ -619,7 +619,7 @@ pub async fn reset_password_post(
         )
             .into_response();
     }
-    let hash = match auth::hash_password(&form.password) {
+    let hash = match auth::hash_password_async(form.password.clone()).await {
         Ok(hp) => hp,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };

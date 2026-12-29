@@ -30,6 +30,47 @@ pub fn verify_password(password: &str, password_hash: &str) -> bool {
         .is_ok()
 }
 
+fn argon2_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    // Bound concurrent Argon2 work (each instance allocates ~19 MiB) to protect both
+    // async worker threads and host memory under concurrent login/reset bursts.
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+/// Run Argon2 on Tokio's blocking pool so authentication never stalls an async worker.
+pub async fn hash_password_async(password: String) -> Result<String, String> {
+    let permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&password)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub async fn verify_password_async(password: String, password_hash: String) -> bool {
+    let Ok(permit) = argon2_semaphore().acquire().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_password(&password, &password_hash)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+fn dummy_password_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        hash_password("timing-equalizer-not-a-real-password")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$c29tZXNhbHQ".into())
+    })
+}
+
 fn now() -> OffsetDateTime {
     OffsetDateTime::now_utc()
 }
@@ -62,7 +103,7 @@ pub async fn create_author(
     public_name: &str,
     site_name: &str,
 ) -> Result<(), String> {
-    let password_hash = hash_password(password)?;
+    let password_hash = hash_password_async(password.to_string()).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_str();
     sqlx::query("INSERT INTO author (id,username,password_hash,email,public_name,site_name,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)")
@@ -81,11 +122,15 @@ pub async fn verify_login(
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else {
+        // Equalize response timing with real Argon2 verification so login attempts
+        // cannot trivially distinguish unknown usernames by latency.
+        let _ =
+            verify_password_async(password.to_string(), dummy_password_hash().to_string()).await;
         return Ok(None);
     };
     use sqlx::Row;
     let password_hash: String = row.get("password_hash");
-    if !verify_password(password, &password_hash) {
+    if !verify_password_async(password.to_string(), password_hash).await {
         return Ok(None);
     }
     Ok(Some(AuthUser {
