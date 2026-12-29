@@ -115,11 +115,18 @@ pub async fn create_performance(
     let log_id = format!("performance-{id}");
     let now = now_rfc3339();
     let show_spectator_count = input.show_spectator_count.unwrap_or(true);
-    let published = input.published.unwrap_or(false);
+    let published_flag = input.published.unwrap_or(false);
     let start_at_time = input.start_at_time.unwrap_or(false);
-    let visibility = input
-        .visibility
-        .unwrap_or(crate::editorial::Visibility::Private);
+    // Keep legacy `published` and editorial `visibility` columns in sync so that
+    // unpublishing never leaves a performance public through the other column.
+    let is_public =
+        published_flag || input.visibility == Some(crate::editorial::Visibility::Public);
+    let published = is_public;
+    let visibility = if is_public {
+        crate::editorial::Visibility::Public
+    } else {
+        crate::editorial::Visibility::Private
+    };
 
     sqlx::query(
         "INSERT INTO performances (
@@ -193,6 +200,11 @@ pub async fn can_view_performance(
     p: &Performance,
     auth_token: Option<&str>,
 ) -> Result<bool, PerformanceError> {
+    // Trashed performances are managed from /author/trash and never served via
+    // public pages, log/replay APIs or WebSockets (consistent with WS handling).
+    if p.status == PerformanceStatus::Trashed {
+        return Ok(false);
+    }
     if is_public_performance(p) {
         return Ok(true);
     }
@@ -513,12 +525,16 @@ pub async fn set_published(
     published: bool,
 ) -> Result<Performance, PerformanceError> {
     let now = now_rfc3339();
-    let res = sqlx::query("UPDATE performances SET published=?1, updated_at=?2 WHERE id=?3")
-        .bind(if published { 1i64 } else { 0i64 })
-        .bind(&now)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let visibility = if published { "public" } else { "private" };
+    let res = sqlx::query(
+        "UPDATE performances SET published=?1, visibility=?2, updated_at=?3 WHERE id=?4",
+    )
+    .bind(if published { 1i64 } else { 0i64 })
+    .bind(visibility)
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::NotFound);
     }
