@@ -31,7 +31,14 @@ async fn security_headers(req: Request, next: Next) -> Response {
         || path.starts_with("/api/")
         || matches!(
             path.as_str(),
-            "/login" | "/setup" | "/forgot-password" | "/reset-password" | "/logout"
+            "/login"
+                | "/setup"
+                | "/forgot-password"
+                | "/reset-password"
+                | "/logout"
+                | "/subscribe"
+                | "/subscribe/confirm"
+                | "/unsubscribe"
         );
 
     let mut res = next.run(req).await;
@@ -76,8 +83,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/feed.xml", get(feeds::rss))
         .route("/calendar.ics", get(feeds::ics))
         .route("/subscribe", post(subscriptions::subscribe))
-        .route("/subscribe/confirm", get(subscriptions::confirm))
-        .route("/unsubscribe", get(subscriptions::unsubscribe))
+        .route(
+            "/subscribe/confirm",
+            get(subscriptions::confirm_page).post(subscriptions::confirm_post),
+        )
+        .route(
+            "/unsubscribe",
+            get(subscriptions::unsubscribe_page).post(subscriptions::unsubscribe_post),
+        )
         .route(
             "/api/push/vapid-public-key",
             get(subscriptions::vapid_public_key),
@@ -1457,6 +1470,7 @@ mod tests {
     #[tokio::test]
     async fn subscribe_rejects_private_performance_and_is_rate_limited() {
         let state = test_state().await;
+        enable_dummy_smtp(&state.db).await;
         let private = crate::performance_store::create_performance(
             &state.db,
             crate::performance::CreatePerformanceInput {
@@ -1547,33 +1561,64 @@ mod tests {
         }
     }
 
+    async fn enable_dummy_smtp(db: &sqlx::SqlitePool) {
+        sqlx::query(
+            "UPDATE site_settings SET smtp_host='127.0.0.1', smtp_port=1, smtp_from='site@example.com', smtp_tls='none' WHERE id=1",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    fn valid_push_json(endpoint: &str) -> serde_json::Value {
+        use base64::Engine;
+        let p256dh = crate::push::generate_vapid().unwrap().public;
+        let auth = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 16]);
+        serde_json::json!({"endpoint": endpoint, "p256dh": p256dh, "auth": auth})
+    }
+
     #[tokio::test]
     async fn push_subscribe_validates_input_and_rate_limits() {
         let state = test_state().await;
-        let post = |state: AppState, body: serde_json::Value| async move {
+        let csrf = "csrf-test-token";
+        let post = |state: AppState, body: serde_json::Value, with_csrf: bool| async move {
             let app = test_router(state);
-            app.oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/push/subscribe")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .status()
+            let mut b = Request::builder()
+                .method("POST")
+                .uri("/api/push/subscribe")
+                .header("content-type", "application/json");
+            if with_csrf {
+                b = b
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .header("x-csrf-token", csrf);
+            }
+            app.oneshot(b.body(Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap()
+                .status()
         };
-        let valid =
-            serde_json::json!({"endpoint": "https://push.example/1", "p256dh": "k", "auth": "a"});
-        let res = post(
-            state.clone(),
-            serde_json::json!({"endpoint": "x".repeat(3000), "p256dh": "k", "auth": "a"}),
-        )
-        .await;
-        assert_eq!(res, StatusCode::BAD_REQUEST);
+        let valid = valid_push_json("https://push.example/1");
+        // CSRF required on push subscriptions.
+        assert_eq!(
+            post(state.clone(), valid.clone(), false).await,
+            StatusCode::FORBIDDEN
+        );
+        // Oversized / non-HTTPS / private-IP / invalid-key endpoints are rejected.
+        for bad in [
+            serde_json::json!({"endpoint": "x".repeat(3000), "p256dh": valid["p256dh"], "auth": valid["auth"]}),
+            valid_push_json("http://push.example.com/insecure"),
+            valid_push_json("https://127.0.0.1/push"),
+            valid_push_json("https://localhost/push"),
+            serde_json::json!({"endpoint": "https://push.example/2", "p256dh": "k", "auth": "a"}),
+        ] {
+            assert_eq!(
+                post(state.clone(), bad, true).await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        // Per-endpoint limit (10 per 15 min).
         for i in 0..11 {
-            let res = post(state.clone(), valid.clone()).await;
+            let res = post(state.clone(), valid.clone(), true).await;
             let expected = if i < 10 {
                 StatusCode::OK
             } else {
@@ -1581,6 +1626,366 @@ mod tests {
             };
             assert_eq!(res, expected, "push attempt {i}");
         }
+        // IP-wide push bucket (30 per 15 min, after 1 already consumed above = 31 total).
+        let mut saw_429 = false;
+        for i in 0..35 {
+            let res = post(
+                state.clone(),
+                valid_push_json(&format!("https://push.example/ip-{i}")),
+                true,
+            )
+            .await;
+            if res == StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(i, 20, "expected 20 remaining IP-wide slots after 10 used");
+                saw_429 = true;
+                break;
+            }
+            assert_eq!(res, StatusCode::OK);
+        }
+        assert!(
+            saw_429,
+            "IP-wide push rate limit must trip even across distinct endpoints"
+        );
+    }
+
+    #[tokio::test]
+    async fn double_opt_in_unsubscribe_and_token_scope_separation_flow() {
+        let state = test_state().await;
+        enable_dummy_smtp(&state.db).await;
+        let csrf = "csrf-test-token";
+        let app = test_router(state.clone());
+        let public = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Public show".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(true),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        async fn post_sub(
+            app: Router,
+            email: &str,
+            perf: Option<&str>,
+            csrf: &str,
+        ) -> axum::response::Response {
+            let body = format!(
+                "email={}&performance_id={}&csrf_token={csrf}",
+                urlencoding(email),
+                urlencoding(perf.unwrap_or(""))
+            );
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+
+        fn urlencoding(s: &str) -> String {
+            s.replace('@', "%40").replace('/', "%2F")
+        }
+
+        // Subscribe to a specific performance.
+        let res = post_sub(app.clone(), "fan@example.com", Some(&public.id), csrf).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let row = sqlx::query(
+            "SELECT kind, performance_id, confirmed, confirm_token, unsubscribe_token FROM subscriptions WHERE email='fan@example.com' AND unsubscribed_at IS NULL",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        use sqlx::Row;
+        let kind: String = row.get("kind");
+        assert_eq!(kind, "performance");
+        assert_eq!(row.get::<i64, _>("confirmed"), 0);
+        let confirm_tok: String = row.get::<Option<String>, _>("confirm_token").unwrap();
+        let unsub_tok: String = row.get::<Option<String>, _>("unsubscribe_token").unwrap();
+        assert!(confirm_tok.starts_with("ct_"));
+        assert_ne!(confirm_tok, unsub_tok);
+
+        // GET confirm page never confirms (link-scanner safe) and has no-store.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&format!("/subscribe/confirm?token={confirm_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            res.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        let confirmed: i64 =
+            sqlx::query_scalar("SELECT confirmed FROM subscriptions WHERE email='fan@example.com'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(confirmed, 0, "GET must not mutate subscription state");
+
+        // Cross-token confusion is impossible: unsubscribe token cannot confirm.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe/confirm")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("token={unsub_tok}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Confirmation token cannot unsubscribe either.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/unsubscribe")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("token={confirm_tok}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK); // uniform page
+        let active_unsub: Option<String> = sqlx::query_scalar(
+            "SELECT unsubscribed_at FROM subscriptions WHERE email='fan@example.com'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(active_unsub.is_none(), "confirm token must not unsubscribe");
+
+        // Real POST confirmation consumes single-use token.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe/confirm")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("token={confirm_tok}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let confirmed: i64 =
+            sqlx::query_scalar("SELECT confirmed FROM subscriptions WHERE email='fan@example.com'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(confirmed, 1);
+        let ct_after: Option<String> = sqlx::query_scalar(
+            "SELECT confirm_token FROM subscriptions WHERE email='fan@example.com'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(ct_after.is_none(), "confirm token cleared after use");
+
+        // Replay of consumed confirm token fails.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe/confirm")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("token={confirm_tok}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Subscribing again while already confirmed does not create duplicate rows.
+        let res = post_sub(app.clone(), "fan@example.com", Some(&public.id), csrf).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions WHERE email='fan@example.com'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
+
+        // GET unsubscribe does not unsubscribe (scanner-safe).
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&format!("/unsubscribe?token={unsub_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let still_active: Option<String> = sqlx::query_scalar(
+            "SELECT unsubscribed_at FROM subscriptions WHERE email='fan@example.com'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(still_active.is_none());
+
+        // RFC 8058 one-click POST (?token=... + body List-Unsubscribe=One-Click) works.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&format!("/unsubscribe?token={unsub_tok}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("List-Unsubscribe=One-Click"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let unsub_at: Option<String> = sqlx::query_scalar("SELECT unsubscribed_at FROM subscriptions WHERE email='fan@example.com' AND unsubscribed_at IS NOT NULL")
+            .fetch_optional(&state.db)
+            .await
+            .unwrap()
+            .flatten();
+        assert!(unsub_at.is_some(), "one-click POST must unsubscribe");
+
+        // Resubscribing after unsubscribe creates a fresh active row without colliding.
+        let res = post_sub(app.clone(), "fan@example.com", Some(&public.id), csrf).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let active_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions WHERE email='fan@example.com' AND unsubscribed_at IS NULL")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let total_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions WHERE email='fan@example.com'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(active_count, 1);
+        assert_eq!(total_count, 2);
+    }
+
+    #[tokio::test]
+    async fn subscribe_requires_configured_smtp_expires_tokens_and_limits_ip_wide() {
+        // 1) Without SMTP, refuse rather than storing unconfirmable dead rows.
+        let unconfigured = test_state().await;
+        let app = test_router(unconfigured.clone());
+        let csrf = "csrf-test-token";
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "email=fan%40example.com&csrf_token={csrf}"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions")
+            .fetch_one(&unconfigured.db)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+
+        // 2) Expired confirm token (older than 72h) is rejected.
+        let state = test_state().await;
+        enable_dummy_smtp(&state.db).await;
+        let old = (time::OffsetDateTime::now_utc() - time::Duration::hours(73))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO subscriptions (id, email, kind, performance_id, created_at, confirmed, unsubscribe_token, confirm_token) VALUES ('exp1', 'old@example.com', 'all', NULL, ?1, 0, 'ut_expired_token', 'ct_expiredtoken123')",
+        )
+        .bind(&old)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let app = test_router(state.clone());
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/subscribe/confirm")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from("token=ct_expiredtoken123"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let confirmed: i64 =
+            sqlx::query_scalar("SELECT confirmed FROM subscriptions WHERE id='exp1'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(confirmed, 0);
+
+        // 3) IP-wide subscribe bucket (20 per 15 min) blocks email rotation from one IP.
+        let mut last_status = StatusCode::OK;
+        for i in 0..21 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/subscribe")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_csrf={csrf}"))
+                        .body(Body::from(format!(
+                            "email=user{i}%40example.com&csrf_token={csrf}"
+                        )))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            last_status = res.status();
+            if i < 20 {
+                assert_eq!(last_status, StatusCode::SEE_OTHER, "email {i}");
+            }
+        }
+        assert_eq!(last_status, StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[tokio::test]

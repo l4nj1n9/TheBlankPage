@@ -631,6 +631,7 @@ pub async fn start_performance_for_text(
     match crate::performance_store::create_performance(&state.db, input).await {
         Ok(perf) => match crate::performance_store::start_performance(&state.db, &perf.id).await {
             Ok(started) => {
+                super::performances::notify_live_start(&state, &headers, &started).await;
                 Redirect::to(&format!("/author/performances/{}", started.id)).into_response()
             }
             Err(e) => bad(e),

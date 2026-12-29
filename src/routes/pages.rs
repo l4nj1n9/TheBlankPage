@@ -20,6 +20,7 @@ struct HomeTemplate {
     public_works: Vec<PublicWorkItem>,
     csrf_token: String,
     show_repo_link: bool,
+    subscribed: bool,
 }
 
 struct PublicWorkItem {
@@ -34,7 +35,11 @@ pub struct RecentItem {
     pub when_iso: String,
 }
 
-pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+pub async fn home(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    query: axum::extract::Query<super::subscriptions::SubscribedQuery>,
+) -> Response {
     match crate::auth::author_exists(&state.db).await {
         Ok(false) => return axum::response::Redirect::to("/setup").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -98,6 +103,7 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
             .collect(),
         csrf_token: csrf.clone(),
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+        subscribed: query.subscribed.as_deref() == Some("1"),
     };
     match template.render() {
         Ok(html) => {

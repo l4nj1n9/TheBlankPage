@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="status-card">
+  <h1>{{ heading }}</h1>
+  <p>{{ message }}</p>
+  {% if action_url != "" %}
+  <form method="post" action="{{ action_url }}">
+    <input type="hidden" name="token" value="{{ token }}" />
+    <button type="submit">{{ action_label }}</button>
+  </form>
+  {% endif %}
+  <p class="muted"><a href="/">Back to home</a></p>
+</section>
+{% endblock %}

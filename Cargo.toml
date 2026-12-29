@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 argon2 = "0.6.0"
+base64 = "0.22"
+p256 = "0.13"
 askama = "0.16.1"
 axum = { version = "0.8.9", features = ["macros", "ws"] }
 futures-util = "0.3.34"

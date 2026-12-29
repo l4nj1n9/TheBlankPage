@@ -1,4 +1,5 @@
 use lettre::message::Mailbox;
+use lettre::message::header::{HeaderName, HeaderValue};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use sqlx::SqlitePool;
@@ -50,6 +51,17 @@ pub async fn send_mail(
     subject: &str,
     body: &str,
 ) -> Result<(), String> {
+    send_mail_with_unsubscribe(settings, to, subject, body, None).await
+}
+
+/// Send an email, optionally with RFC 2369 / RFC 8058 one-click unsubscribe headers.
+pub async fn send_mail_with_unsubscribe(
+    settings: &SmtpSettings,
+    to: &str,
+    subject: &str,
+    body: &str,
+    unsubscribe_url: Option<&str>,
+) -> Result<(), String> {
     if !settings.is_configured() {
         return Err("SMTP not configured".into());
     }
@@ -60,12 +72,28 @@ pub async fn send_mail(
     let to_mb: Mailbox = to
         .parse()
         .map_err(|e: lettre::address::AddressError| e.to_string())?;
-    let email = Message::builder()
+    // Never allow CR/LF in a Subject header (titles may contain newlines).
+    let safe_subject: String = subject
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    let mut builder = Message::builder()
         .from(from)
         .to(to_mb)
-        .subject(subject)
-        .body(body.to_string())
-        .map_err(|e| e.to_string())?;
+        .subject(safe_subject);
+    if let Some(url) = unsubscribe_url {
+        if !url.is_empty() && !url.chars().any(|c| c.is_control() || c == '<' || c == '>') {
+            builder = builder.raw_header(HeaderValue::new(
+                HeaderName::new_from_ascii_str("List-Unsubscribe"),
+                format!("<{url}>"),
+            ));
+            builder = builder.raw_header(HeaderValue::new(
+                HeaderName::new_from_ascii_str("List-Unsubscribe-Post"),
+                "List-Unsubscribe=One-Click".to_string(),
+            ));
+        }
+    }
+    let email = builder.body(body.to_string()).map_err(|e| e.to_string())?;
 
     let builder = match settings.tls.as_str() {
         "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&settings.host)
@@ -87,18 +115,28 @@ pub async fn send_mail(
     Ok(())
 }
 
+/// Send a performance announcement only to confirmed, non-unsubscribed
+/// subscribers matching its scope (`kind='all'`, or `kind='performance'` for
+/// the matching `perf_id`). Includes an absolute per-recipient unsubscribe URL.
 pub async fn send_to_all_subscribers(
     pool: &SqlitePool,
     subject: &str,
     body: &str,
+    base_url: &str,
+    perf_id: Option<&str>,
 ) -> Result<usize, String> {
     let settings = load_settings(pool).await?;
     if !settings.is_configured() {
         return Ok(0);
     }
+    let base = base_url.trim_end_matches('/');
     let rows = sqlx::query(
-        "SELECT email, unsubscribe_token FROM subscriptions WHERE unsubscribed_at IS NULL",
+        "SELECT email, unsubscribe_token FROM subscriptions \
+         WHERE unsubscribed_at IS NULL AND confirmed = 1 \
+           AND (kind = 'all' OR (?1 IS NOT NULL AND kind = 'performance' AND performance_id = ?1)) \
+         GROUP BY lower(email)",
     )
+    .bind(perf_id)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -108,19 +146,41 @@ pub async fn send_to_all_subscribers(
         let email: String = row.get("email");
         let token: Option<String> = row.get("unsubscribe_token");
         let mut msg = body.to_string();
+        let mut unsub_url = None;
         if let Some(t) = token {
-            msg.push_str(&format!("\n\nUnsubscribe: /unsubscribe?token={t}"));
+            let url = format!("{base}/unsubscribe?token={t}");
+            msg.push_str(&format!("\n\nUnsubscribe: {url}"));
+            unsub_url = Some(url);
         }
-        if send_mail(&settings, &email, subject, &msg).await.is_ok() {
+        if send_mail_with_unsubscribe(&settings, &email, subject, &msg, unsub_url.as_deref())
+            .await
+            .is_ok()
+        {
             sent += 1;
         }
     }
     Ok(sent)
 }
 
-pub fn spawn_notify_subscribers(pool: SqlitePool, subject: String, body: String) {
+/// Spawn a one-off email send in the background so request handlers never block
+/// on SMTP connection latency. Errors are logged, never surfaced to clients.
+pub fn spawn_send_mail(settings: SmtpSettings, to: String, subject: String, body: String) {
     tokio::spawn(async move {
-        match send_to_all_subscribers(&pool, &subject, &body).await {
+        if let Err(e) = send_mail(&settings, &to, &subject, &body).await {
+            tracing::warn!(%e, "background email send failed");
+        }
+    });
+}
+
+pub fn spawn_notify_subscribers(
+    pool: SqlitePool,
+    subject: String,
+    body: String,
+    base_url: String,
+    perf_id: Option<String>,
+) {
+    tokio::spawn(async move {
+        match send_to_all_subscribers(&pool, &subject, &body, &base_url, perf_id.as_deref()).await {
             Ok(n) => {
                 if n > 0 {
                     tracing::info!(sent = n, "subscription notifications sent");

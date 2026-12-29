@@ -220,6 +220,7 @@ pub async fn create_performance(
             if start_now {
                 match performance_store::start_performance(&state.db, &perf.id).await {
                     Ok(started) => {
+                        notify_live_start(&state, &headers, &started).await;
                         return Redirect::to(&format!("/author/performances/{}", started.id))
                             .into_response();
                     }
@@ -227,15 +228,25 @@ pub async fn create_performance(
                 }
             }
             if perf.published && perf.status.as_str() == "scheduled" {
-                let when = perf.planned_start_at.clone().unwrap_or_default();
+                let base =
+                    crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers)
+                        .await;
+                let time_format = crate::datetime::load_time_format(&state.db).await;
+                let when = perf
+                    .planned_start_at
+                    .as_deref()
+                    .map(|s| crate::datetime::format_display(s, &time_format))
+                    .unwrap_or_else(|| "to be announced".into());
                 let body = format!(
-                    "A performance is scheduled/published: {}\nWhen: {}\n\nView: /performances/{}",
-                    perf.title, when, perf.id
+                    "A performance is scheduled/published: {}\nWhen: {}\n\nView: {}/performances/{}",
+                    perf.title, when, base, perf.id
                 );
                 crate::mail::spawn_notify_subscribers(
                     state.db.clone(),
-                    "New performance".into(),
+                    format!("New performance: {}", perf.title),
                     body.clone(),
+                    base.clone(),
+                    Some(perf.id.clone()),
                 );
                 crate::push::spawn_notify_push(state.db.clone(), "New performance".into(), body);
             }
@@ -340,9 +351,38 @@ pub async fn start_performance(
         return r;
     }
     match performance_store::start_performance(&state.db, &id).await {
-        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Ok(started) => {
+            notify_live_start(&state, &headers, &started).await;
+            Redirect::to(&format!("/author/performances/{id}")).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+/// Notify confirmed subscribers and push subscribers when a public performance
+/// transitions into `active`. Called only after a successful state transition,
+/// so retries or duplicate requests never re-send the announcement.
+pub(crate) async fn notify_live_start(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    perf: &crate::performance::Performance,
+) {
+    if !performance_store::is_public_performance(perf) {
+        return;
+    }
+    let base = crate::base_url::resolve_public_base_url(&state.db, &state.config, headers).await;
+    let body = format!(
+        "Live now: {}\n\nWatch live: {}/performances/{}",
+        perf.title, base, perf.id
+    );
+    crate::mail::spawn_notify_subscribers(
+        state.db.clone(),
+        format!("Live now: {}", perf.title),
+        body.clone(),
+        base,
+        Some(perf.id.clone()),
+    );
+    crate::push::spawn_notify_push(state.db.clone(), "Performance is live".into(), body);
 }
 
 pub async fn end_performance(
@@ -424,16 +464,22 @@ pub async fn cancel_performance(
     match performance_store::cancel_performance(&state.db, &id, msg.clone()).await {
         Ok(perf) => {
             if perf.published {
+                let base =
+                    crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers)
+                        .await;
                 let body = format!(
-                    "Performance cancelled: {}\n{}\n\nView: /performances/{}",
+                    "Performance cancelled: {}\n{}\n\nView: {}/performances/{}",
                     perf.title,
                     msg.clone().unwrap_or_default(),
+                    base,
                     perf.id
                 );
                 crate::mail::spawn_notify_subscribers(
                     state.db.clone(),
-                    "Performance cancelled".into(),
+                    format!("Performance cancelled: {}", perf.title),
                     body.clone(),
+                    base,
+                    Some(perf.id.clone()),
                 );
                 crate::push::spawn_notify_push(
                     state.db.clone(),
@@ -842,12 +888,16 @@ struct PerformanceTemplate {
     linked_text_id: String,
     linked_text_title: String,
     show_repo_link: bool,
+    csrf_token: String,
+    subscribed: bool,
+    can_subscribe: bool,
 }
 
 pub async fn performance_page(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
+    query: axum::extract::Query<super::subscriptions::SubscribedQuery>,
 ) -> Response {
     let perf = match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => p,
@@ -940,7 +990,7 @@ pub async fn performance_page(
     };
 
     let time_format = crate::datetime::load_time_format(&state.db).await;
-    let start_at = perf.planned_start_at.unwrap_or_default();
+    let start_at = perf.planned_start_at.clone().unwrap_or_default();
     let start_at_display = if start_at.is_empty() {
         String::new()
     } else {
@@ -956,6 +1006,12 @@ pub async fn performance_page(
         .as_deref()
         .map(|s| crate::datetime::format_display(s, &time_format))
         .unwrap_or_default();
+    let can_subscribe = perf.status == crate::performance::PerformanceStatus::Scheduled
+        && performance_store::is_public_performance(&perf);
+    let csrf_token =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let set_csrf_cookie = crate::auth::csrf_from_cookie(&headers).is_none();
+    let subscribed = query.subscribed.as_deref() == Some("1");
     let tpl = PerformanceTemplate {
         title: perf.title.clone(),
         performance_id: perf.id.clone(),
@@ -977,8 +1033,24 @@ pub async fn performance_page(
         linked_text_id,
         linked_text_title,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+        csrf_token: csrf_token.clone(),
+        subscribed,
+        can_subscribe,
     };
-    Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
+    match tpl.render() {
+        Ok(html) => {
+            let mut h = axum::http::HeaderMap::new();
+            if set_csrf_cookie {
+                if let Ok(val) =
+                    axum::http::HeaderValue::from_str(&crate::auth::csrf_cookie(&csrf_token))
+                {
+                    h.insert(axum::http::header::SET_COOKIE, val);
+                }
+            }
+            (h, Html(html)).into_response()
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "template error").into_response(),
+    }
 }
 
 #[derive(Template)]
