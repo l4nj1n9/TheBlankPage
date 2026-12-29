@@ -12,6 +12,8 @@ pub struct Config {
     pub cookie_secure: bool,
     /// Trust X-Forwarded-For / X-Real-IP from a reverse proxy for rate-limit keys.
     pub trust_proxy: bool,
+    /// Optional canonical public base URL (e.g. `https://example.com`) for emails and feeds.
+    pub public_base_url: Option<String>,
 }
 
 impl Config {
@@ -39,6 +41,10 @@ impl Config {
         };
         let cookie_secure = flag("COOKIE_SECURE");
         let trust_proxy = flag("TRUST_PROXY");
+        let public_base_url = env::var("PUBLIC_BASE_URL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
         Self {
             host,
@@ -48,6 +54,7 @@ impl Config {
             unbounded_disconnect_grace_seconds,
             cookie_secure,
             trust_proxy,
+            public_base_url,
         }
     }
 
@@ -78,6 +85,7 @@ mod tests {
             unbounded_disconnect_grace_seconds: 120,
             cookie_secure: false,
             trust_proxy: false,
+            public_base_url: None,
         };
         assert_eq!(cfg.bind_addr(), "127.0.0.1:3000");
         assert_eq!(cfg.static_dir.as_os_str(), "static");

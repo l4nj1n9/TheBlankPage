@@ -241,6 +241,7 @@ mod tests {
                 unbounded_disconnect_grace_seconds: 120,
                 cookie_secure: false,
                 trust_proxy: false,
+                public_base_url: None,
             },
         }
     }
@@ -2340,5 +2341,326 @@ mod tests {
         );
         assert_eq!(res.headers().get("x-frame-options").unwrap(), "DENY");
         assert_eq!(res.headers().get("referrer-policy").unwrap(), "same-origin");
+    }
+
+    #[tokio::test]
+    async fn reset_password_consumes_token_once_and_revokes_sessions_and_tokens() {
+        let state = test_state().await;
+        crate::auth::create_author(
+            &state.db,
+            "alice",
+            "old-secret-pass",
+            "a@b.c",
+            "Alice",
+            "Site",
+        )
+        .await
+        .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let s1 = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let s2 = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let exp = (now + time::Duration::minutes(30))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        for tok in ["reset-tok-1", "reset-tok-2"] {
+            sqlx::query("INSERT INTO password_reset_tokens (token, author_id, created_at, expires_at, used_at) VALUES (?1,?2,?3,?4,NULL)")
+                .bind(tok)
+                .bind(&author_id)
+                .bind((now - time::Duration::minutes(1)).format(&time::format_description::well_known::Rfc3339).unwrap())
+                .bind(&exp)
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+        let csrf = "csrf-test-token";
+
+        // Invalid token does not redirect or change password.
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/reset-password")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&token=bogus-token&password=new-secret-123"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Valid token succeeds, revokes sessions and all other reset tokens.
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/reset-password")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={s2}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&token=reset-tok-1&password=new-secret-123"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+            .collect();
+        assert!(cookies.iter().any(|c| c.starts_with("tbp_author=;")));
+
+        assert!(
+            crate::auth::verify_login(&state.db, "alice", "old-secret-pass")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            crate::auth::verify_login(&state.db, "alice", "new-secret-123")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let remaining_sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM author_sessions")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(remaining_sessions, 0);
+        let token2_used: Option<String> = sqlx::query_scalar(
+            "SELECT used_at FROM password_reset_tokens WHERE token='reset-tok-2'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(token2_used.is_some());
+        let _ = s1;
+
+        // Replaying the same token is rejected and cannot overwrite the password again.
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/reset-password")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&token=reset-tok-1&password=attacker-pass-999"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            crate::auth::verify_login(&state.db, "alice", "new-secret-123")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            crate::auth::verify_login(&state.db, "alice", "attacker-pass-999")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_password_is_rate_limited() {
+        let state = test_state().await;
+        let csrf = "csrf-test-token";
+        for i in 0..21 {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/reset-password")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_csrf={csrf}"))
+                        .body(Body::from(format!(
+                            "csrf_token={csrf}&token=nonexistent&password=password123"
+                        )))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let expected = if i < 20 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(res.status(), expected, "attempt {i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_password_change_revokes_other_sessions_and_rotates_cookie() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let current_token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let other_token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO password_reset_tokens (token, author_id, created_at, expires_at, used_at) VALUES ('pending-tok',?1,'2026-01-01T00:00:00Z','2999-01-01T00:00:00Z',NULL)")
+            .bind(&author_id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let csrf = "csrf-test-token";
+        let body = format!(
+            "csrf_token={csrf}&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&current_password=secret-pass&new_password=fresh-secret-456&new_password_confirm=fresh-secret-456&time_format=iso&timezone=UTC&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls&new_revision_default_visibility=inherit_text&public_base_url=https%3A%2F%2Fsite.example"
+        );
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/settings")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header(
+                        "cookie",
+                        format!("tbp_author={current_token}; tbp_csrf={csrf}"),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let cookies: Vec<String> = res
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+            .collect();
+        assert!(cookies.iter().any(|c| c.starts_with("tbp_author=")
+            && !c.contains(&current_token)
+            && !c.starts_with("tbp_author=;")));
+
+        let sessions: Vec<String> = sqlx::query_scalar("SELECT token FROM author_sessions")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_ne!(sessions[0], current_token);
+        assert_ne!(sessions[0], other_token);
+        let used: Option<String> = sqlx::query_scalar(
+            "SELECT used_at FROM password_reset_tokens WHERE token='pending-tok'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(used.is_some());
+        assert!(
+            crate::auth::verify_login(&state.db, "alice", "fresh-secret-456")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let base_url: String =
+            sqlx::query_scalar("SELECT public_base_url FROM site_settings WHERE id=1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(base_url, "https://site.example");
+
+        // Invalid public_base_url is rejected.
+        let bad_body = "csrf_token=csrf-test-token&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&time_format=iso&timezone=UTC&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls&public_base_url=https%3A%2F%2Fevil.example%2F%3Fq%3D1";
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/settings")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header(
+                        "cookie",
+                        format!("tbp_author={}; tbp_csrf={csrf}", sessions[0]),
+                    )
+                    .body(Body::from(bad_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let loc = res.headers().get("location").unwrap().to_str().unwrap();
+        assert!(loc.contains("err=base_url"));
+    }
+
+    #[tokio::test]
+    async fn public_base_url_resolution_priority_and_proxy_trust() {
+        let state = test_state().await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("host", "site.example:8080".parse().unwrap());
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers).await,
+            "http://site.example:8080"
+        );
+
+        // Forwarded headers are ignored when trust_proxy is disabled.
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        headers.insert("x-forwarded-host", "evil.example".parse().unwrap());
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers).await,
+            "http://site.example:8080"
+        );
+
+        let mut proxied_cfg = state.config.clone();
+        proxied_cfg.trust_proxy = true;
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &proxied_cfg, &headers).await,
+            "https://evil.example"
+        );
+
+        headers.insert("x-forwarded-proto", "https, http".parse().unwrap());
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &proxied_cfg, &headers).await,
+            "https://evil.example"
+        );
+
+        // Stored setting beats request headers; env config beats stored setting.
+        sqlx::query(
+            "UPDATE site_settings SET public_base_url='https://stored.example/' WHERE id=1",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers).await,
+            "https://stored.example"
+        );
+        let mut env_cfg = state.config.clone();
+        env_cfg.public_base_url = Some("https://env.example/base/".into());
+        assert_eq!(
+            crate::base_url::resolve_public_base_url(&state.db, &env_cfg, &headers).await,
+            "https://env.example/base"
+        );
     }
 }

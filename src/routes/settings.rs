@@ -27,6 +27,7 @@ struct SettingsTemplate {
     smtp_tls: String,
     show_repo_link: bool,
     new_revision_default_visibility: String,
+    public_base_url: String,
 }
 
 #[derive(Clone)]
@@ -41,6 +42,7 @@ struct SettingsRow {
     smtp_tls: String,
     show_repo_link: bool,
     new_revision_default_visibility: String,
+    public_base_url: String,
 }
 
 #[derive(Clone)]
@@ -52,7 +54,7 @@ struct AuthorRow {
 }
 
 async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
-    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility FROM site_settings WHERE id=1")
+    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility, public_base_url FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
     Ok(SettingsRow {
@@ -66,6 +68,7 @@ async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
         smtp_tls: row.get("smtp_tls"),
         show_repo_link: row.get::<i64, _>("show_repo_link") != 0,
         new_revision_default_visibility: row.get("new_revision_default_visibility"),
+        public_base_url: row.get("public_base_url"),
     })
 }
 
@@ -128,6 +131,7 @@ fn render_page(
                 smtp_tls: s.smtp_tls,
                 show_repo_link: s.show_repo_link,
                 new_revision_default_visibility: s.new_revision_default_visibility,
+                public_base_url: s.public_base_url,
             }
             .render()
             .unwrap_or_default(),
@@ -168,6 +172,7 @@ pub async fn page(
         Some("current") => "Current password is incorrect.".into(),
         Some("pw") => "New password invalid or confirmation mismatch (min 8 chars).".into(),
         Some("tz") => "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into(),
+        Some("base_url") => "Invalid public base URL. Use an absolute http(s) URL such as https://example.com (without query string).".into(),
         _ => String::new(),
     };
     render_page(h, s, a, csrf, error, message)
@@ -193,6 +198,7 @@ pub struct FormData {
     pub smtp_tls: String,
     pub show_repo_link: Option<String>,
     pub new_revision_default_visibility: Option<String>,
+    pub public_base_url: Option<String>,
 }
 
 pub async fn save(
@@ -228,9 +234,18 @@ pub async fn save(
         Some("private") => "private",
         _ => "inherit_text",
     };
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11 WHERE id=1")
+    let raw_base_url = form.public_base_url.as_deref().unwrap_or("").trim();
+    let public_base_url = if raw_base_url.is_empty() {
+        String::new()
+    } else {
+        match crate::base_url::normalize_base_url(raw_base_url) {
+            Some(norm) => norm,
+            None => return Redirect::to("/author/settings?err=base_url").into_response(),
+        }
+    };
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11, public_base_url=?12 WHERE id=1")
         .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default)
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default).bind(&public_base_url)
         .execute(&state.db).await;
     // update author
     let username = form.username.trim();
@@ -257,10 +272,10 @@ pub async fn save(
             .map(|s| s.to_string())
             .unwrap_or_default();
         if let Some(pw) = new_pw {
-            if pw.len() < 8 || pw != confirm_pw {
+            if pw.len() < 8 || pw.len() > 1024 || pw != confirm_pw {
                 return Redirect::to("/author/settings?err=pw").into_response();
             }
-            let row = sqlx::query("SELECT password_hash FROM author LIMIT 1")
+            let row = sqlx::query("SELECT id, password_hash FROM author LIMIT 1")
                 .fetch_optional(&state.db)
                 .await
                 .ok()
@@ -269,12 +284,58 @@ pub async fn save(
                 return Redirect::to("/author/settings?err=pw").into_response();
             };
             use sqlx::Row;
+            let author_id: String = row.get("id");
             let hash_existing: String = row.get("password_hash");
             if !crate::auth::verify_password_async(current_pw, hash_existing).await {
                 return Redirect::to("/author/settings?err=current").into_response();
             }
-            if let Ok(hash) = crate::auth::hash_password_async(pw).await {
-                let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=(SELECT id FROM author LIMIT 1)").bind(hash).bind(&now).execute(&state.db).await;
+            match crate::auth::hash_password_async(pw).await {
+                Ok(hash) => {
+                    let mut tx = match state.db.begin().await {
+                        Ok(tx) => tx,
+                        Err(_) => {
+                            return Redirect::to("/author/settings?err=pw").into_response();
+                        }
+                    };
+                    let updated = sqlx::query(
+                        "UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=?3",
+                    )
+                    .bind(&hash)
+                    .bind(&now)
+                    .bind(&author_id)
+                    .execute(&mut *tx)
+                    .await;
+                    if updated.map(|r| r.rows_affected()).unwrap_or(0) != 1 {
+                        return Redirect::to("/author/settings?err=pw").into_response();
+                    }
+                    // Revoke all existing sessions and pending reset links so a password
+                    // change cuts off any previously authenticated device.
+                    if sqlx::query("DELETE FROM author_sessions WHERE author_id=?1")
+                        .bind(&author_id).execute(&mut *tx).await.is_err()
+                        || sqlx::query("UPDATE password_reset_tokens SET used_at=?1 WHERE author_id=?2 AND used_at IS NULL")
+                            .bind(&now).bind(&author_id).execute(&mut *tx).await.is_err()
+                    {
+                        return Redirect::to("/author/settings?err=pw").into_response();
+                    }
+                    if tx.commit().await.is_err() {
+                        return Redirect::to("/author/settings?err=pw").into_response();
+                    }
+                    // Keep the current browser signed in with a fresh rotated session + CSRF.
+                    let mut h = HeaderMap::new();
+                    let csrf = crate::auth::generate_csrf_token();
+                    if let Ok(token) = crate::auth::create_session(&state.db, &author_id).await {
+                        h.append(
+                            header::SET_COOKIE,
+                            crate::auth::session_cookie(&token).parse().unwrap(),
+                        );
+                    }
+                    h.append(
+                        header::SET_COOKIE,
+                        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+                    );
+                    return (h, Redirect::to("/author/settings?saved=1")).into_response();
+                }
+                Err(_) => return Redirect::to("/author/settings?err=pw").into_response(),
             }
         }
     }

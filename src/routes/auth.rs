@@ -69,15 +69,27 @@ pub async fn login_post(
         return r;
     }
     let rate_key = format!("login:{}", form.username.trim().to_lowercase());
-    match state
+    let per_user = state
         .check_rate_for(
             &headers,
             &rate_key,
             10,
             std::time::Duration::from_secs(15 * 60),
         )
-        .await
-    {
+        .await;
+    let per_ip = if matches!(per_user, Ok(true)) {
+        state
+            .check_rate_for(
+                &headers,
+                "login_ip",
+                30,
+                std::time::Duration::from_secs(15 * 60),
+            )
+            .await
+    } else {
+        per_user
+    };
+    match per_ip {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -88,7 +100,12 @@ pub async fn login_post(
         }
         Err(r) => return r,
     }
-    match auth::verify_login(&state.db, form.username.trim(), &form.password).await {
+    let login_res = if form.password.len() > 1024 {
+        Ok(None)
+    } else {
+        auth::verify_login(&state.db, form.username.trim(), &form.password).await
+    };
+    match login_res {
         Ok(Some(user)) => match auth::create_session(&state.db, &user.author_id).await {
             Ok(token) => {
                 let mut h = HeaderMap::new();
@@ -232,6 +249,7 @@ pub async fn setup_post(
             }));
     if username.is_empty()
         || form.password.len() < 8
+        || form.password.len() > 1024
         || form.password != form.password_confirm
         || email.is_empty()
         || public_name.is_empty()
@@ -419,15 +437,27 @@ pub async fn forgot_password_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
-    match state
+    let per_user = state
         .check_rate_for(
             &headers,
             &format!("forgot:{}", form.username.trim().to_lowercase()),
             5,
             std::time::Duration::from_secs(15 * 60),
         )
-        .await
-    {
+        .await;
+    let rate_check = if matches!(per_user, Ok(true)) {
+        state
+            .check_rate_for(
+                &headers,
+                "forgot_ip",
+                20,
+                std::time::Duration::from_secs(15 * 60),
+            )
+            .await
+    } else {
+        per_user
+    };
+    match rate_check {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -464,10 +494,17 @@ pub async fn forgot_password_post(
         let exp_s = (now + time::Duration::minutes(30))
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+        // Prune expired reset tokens so the table stays bounded.
+        let _ = sqlx::query("DELETE FROM password_reset_tokens WHERE expires_at < ?1")
+            .bind(&now_s)
+            .execute(&state.db)
+            .await;
         let _ = sqlx::query("INSERT INTO password_reset_tokens (token, author_id, created_at, expires_at, used_at) VALUES (?1,?2,?3,?4,NULL)")
             .bind(&token).bind(&author_id).bind(&now_s).bind(&exp_s).execute(&state.db).await;
+        let base =
+            crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers).await;
         let body = format!(
-            "A password reset was requested.\n\nReset link: /reset-password?token={token}\n\nThis link expires in 30 minutes."
+            "A password reset was requested.\n\nReset link: {base}/reset-password?token={token}\n\nThis link expires in 30 minutes."
         );
         let _ = crate::mail::send_mail(
             &crate::mail::load_settings(&state.db)
@@ -541,6 +578,44 @@ pub async fn reset_password_post(
     if let Err(r) = auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
+    match state
+        .check_rate_for(
+            &headers,
+            "reset_password",
+            20,
+            std::time::Duration::from_secs(15 * 60),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many password reset attempts. Try again later.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
+    }
+
+    fn invalid_token(h: HeaderMap, token: String, csrf: String, show_repo_link: bool) -> Response {
+        (
+            h,
+            Html(
+                ResetTemplate {
+                    title: "Reset password",
+                    error: "Invalid or expired token".into(),
+                    token,
+                    csrf_token: csrf,
+                    show_repo_link,
+                }
+                .render()
+                .unwrap_or_default(),
+            ),
+        )
+            .into_response()
+    }
+
     let csrf = auth::csrf_from_cookie(&headers).unwrap_or_else(auth::generate_csrf_token);
     let mut h = HeaderMap::new();
     h.insert(
@@ -548,7 +623,7 @@ pub async fn reset_password_post(
         auth::csrf_cookie(&csrf).parse().unwrap(),
     );
     let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
-    if form.password.len() < 8 {
+    if form.password.len() < 8 || form.password.len() > 1024 {
         return (
             h,
             Html(
@@ -565,7 +640,14 @@ pub async fn reset_password_post(
         )
             .into_response();
     }
-    let row = sqlx::query(
+
+    let now = time::OffsetDateTime::now_utc();
+    let now_s = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+
+    // Cheap pre-check so bogus/expired tokens never trigger expensive Argon2 hashing.
+    let precheck = sqlx::query(
         "SELECT author_id, expires_at, used_at FROM password_reset_tokens WHERE token=?1",
     )
     .bind(&form.token)
@@ -573,71 +655,100 @@ pub async fn reset_password_post(
     .await
     .ok()
     .flatten();
-    let Some(row) = row else {
-        return (
-            h,
-            Html(
-                ResetTemplate {
-                    title: "Reset password",
-                    error: "Invalid or expired token".into(),
-                    token: form.token,
-                    csrf_token: csrf,
-                    show_repo_link,
-                }
-                .render()
-                .unwrap_or_default(),
-            ),
-        )
-            .into_response();
+    let Some(row) = precheck else {
+        return invalid_token(h, form.token, csrf, show_repo_link);
     };
     use sqlx::Row;
+    let author_id: String = row.get("author_id");
+    let token_looks_valid = |used_at: &Option<String>, expires_at: &str| {
+        used_at.is_none()
+            && time::OffsetDateTime::parse(
+                expires_at,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .map(|e| e >= now)
+            .unwrap_or(false)
+    };
     let used_at: Option<String> = row.get("used_at");
     let expires_at: String = row.get("expires_at");
-    let author_id: String = row.get("author_id");
-    let now = time::OffsetDateTime::now_utc();
-    let now_s = now
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
-    let expired =
-        time::OffsetDateTime::parse(&expires_at, &time::format_description::well_known::Rfc3339)
-            .map(|e| e < now)
-            .unwrap_or(true);
-    if used_at.is_some() || expired {
-        return (
-            h,
-            Html(
-                ResetTemplate {
-                    title: "Reset password",
-                    error: "Invalid or expired token".into(),
-                    token: form.token,
-                    csrf_token: csrf,
-                    show_repo_link,
-                }
-                .render()
-                .unwrap_or_default(),
-            ),
-        )
-            .into_response();
+    if !token_looks_valid(&used_at, &expires_at) {
+        return invalid_token(h, form.token, csrf, show_repo_link);
     }
+
+    // Hash password outside any write transaction to keep SQLite lock time minimal.
     let hash = match auth::hash_password_async(form.password.clone()).await {
         Ok(hp) => hp,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
-    let _ = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=?3")
-        .bind(hash)
+
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    // Authoritative atomic consume; concurrent replays fail on rows_affected() != 1.
+    let recheck = sqlx::query(
+        "SELECT expires_at FROM password_reset_tokens WHERE token=?1 AND used_at IS NULL",
+    )
+    .bind(&form.token)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let Some(recheck_row) = recheck else {
+        return invalid_token(h, form.token, csrf, show_repo_link);
+    };
+    let recheck_expires: String = recheck_row.get("expires_at");
+    if !token_looks_valid(&None, &recheck_expires) {
+        return invalid_token(h, form.token, csrf, show_repo_link);
+    }
+
+    // Atomically consume this token only if still unused; concurrent replays fail here.
+    let consumed = sqlx::query(
+        "UPDATE password_reset_tokens SET used_at=?1 WHERE token=?2 AND used_at IS NULL",
+    )
+    .bind(&now_s)
+    .bind(&form.token)
+    .execute(&mut *tx)
+    .await;
+    match consumed {
+        Ok(res) if res.rows_affected() == 1 => {}
+        _ => return invalid_token(h, form.token, csrf, show_repo_link),
+    }
+
+    let pw_ok = sqlx::query("UPDATE author SET password_hash=?1, updated_at=?2 WHERE id=?3")
+        .bind(&hash)
         .bind(&now_s)
         .bind(&author_id)
-        .execute(&state.db)
-        .await;
-    let _ = sqlx::query("UPDATE password_reset_tokens SET used_at=?1 WHERE token=?2")
-        .bind(&now_s)
-        .bind(&form.token)
-        .execute(&state.db)
-        .await;
-    // invalidate sessions
-    let _ = sqlx::query("DELETE FROM author_sessions WHERE author_id=?1")
+        .execute(&mut *tx)
+        .await
+        .map(|r| r.rows_affected())
+        .unwrap_or(0)
+        == 1;
+    if !pw_ok {
+        return invalid_token(h, form.token, csrf, show_repo_link);
+    }
+    // Revoke all active sessions and every other outstanding reset token for this author.
+    let cleanup_ok = sqlx::query("DELETE FROM author_sessions WHERE author_id=?1")
         .bind(&author_id)
-        .execute(&state.db)
-        .await;
+        .execute(&mut *tx)
+        .await
+        .is_ok()
+        && sqlx::query(
+            "UPDATE password_reset_tokens SET used_at=?1 WHERE author_id=?2 AND used_at IS NULL",
+        )
+        .bind(&now_s)
+        .bind(&author_id)
+        .execute(&mut *tx)
+        .await
+        .is_ok();
+    if !cleanup_ok || tx.commit().await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "reset failed").into_response();
+    }
+
+    // Clear any stale session cookie on the client as well.
+    h.append(
+        header::SET_COOKIE,
+        auth::clear_session_cookie().parse().unwrap(),
+    );
     (h, Redirect::to("/login")).into_response()
 }
