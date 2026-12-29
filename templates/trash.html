@@ -8,29 +8,38 @@
 <section class="form-card">
   <h2>Trashed works</h2>
   {% if works.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for w in works %}<li>{{ w.title }} <form method="post" action="/author/works/{{ w.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/works/{{ w.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
+  <ul>{% for w in works %}<li>{{ w.title }} <form method="post" action="/author/works/{{ w.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/works/{{ w.id }}/purge" class="confirm-form" data-confirm="Permanently delete this work and its trashed texts, revisions and trashed performances? This cannot be undone." style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Trashed texts</h2>
   {% if texts.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for t in texts %}<li>{{ t.title }} (work {{ t.work_title }}) {% if !t.parent_deleted %}<form method="post" action="/author/texts/{{ t.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form>{% else %}<span class="muted">Restore its work first</span>{% endif %} <form method="post" action="/author/texts/{{ t.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
+  <ul>{% for t in texts %}<li>{{ t.title }} (work {{ t.work_title }}) {% if !t.parent_deleted %}<form method="post" action="/author/texts/{{ t.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form>{% else %}<span class="muted">Restore its work first</span>{% endif %} <form method="post" action="/author/texts/{{ t.id }}/purge" class="confirm-form" data-confirm="Permanently delete this text and its trashed revisions and trashed performances? This cannot be undone." style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Trashed revisions</h2>
   {% if revisions.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for r in revisions %}<li>{{ r.created_at }} (text {{ r.text_title }}) {% if !r.parent_deleted %}<form method="post" action="/author/revisions/{{ r.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form>{% else %}<span class="muted">Restore its parent first</span>{% endif %} <form method="post" action="/author/revisions/{{ r.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
+  <ul>{% for r in revisions %}<li>{{ r.created_at }} (text {{ r.text_title }}) {% if !r.parent_deleted %}<form method="post" action="/author/revisions/{{ r.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form>{% else %}<span class="muted">Restore its parent first</span>{% endif %} <form method="post" action="/author/revisions/{{ r.id }}/purge" class="confirm-form" data-confirm="Permanently delete this revision? Its originating performance is not deleted. This cannot be undone." style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Trashed performances</h2>
   {% if performances.is_empty() %}<p class="muted">None.</p>{% else %}
-  <ul>{% for p in performances %}<li>{{ p.title }} ({{ p.trashed_at }}) <form method="post" action="/author/performances/{{ p.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form> <form method="post" action="/author/performances/{{ p.id }}/purge" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
+  <ul>{% for p in performances %}<li>{{ p.title }}{% if let Some(tt) = p.text_title %} (text {{ tt }}){% endif %} <span class="muted">({{ p.trashed_at }})</span> {% if !p.parent_deleted %}<form method="post" action="/author/performances/{{ p.id }}/restore" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Restore</button></form>{% else %}<span class="muted">Restore its text first</span>{% endif %} <form method="post" action="/author/performances/{{ p.id }}/purge" class="confirm-form" data-confirm="Delete this performance permanently? This cannot be undone. Surviving revisions keep their content." style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Delete permanently</button></form></li>{% endfor %}</ul>
   {% endif %}
 </section>
 <section class="form-card">
   <h2>Empty trash</h2>
-  <form method="post" action="/author/trash/empty"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Empty trash permanently</button></form>
+  <form method="post" action="/author/trash/empty" class="confirm-form" data-confirm="Permanently delete everything in the trash (works, texts, revisions and performances)? This cannot be undone."><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit" class="btn-secondary">Empty trash permanently</button></form>
 </section>
+<script>
+(() => {
+  document.querySelectorAll('form.confirm-form[data-confirm]').forEach((f) => {
+    f.addEventListener('submit', (e) => {
+      if (!window.confirm(f.dataset.confirm || 'Are you sure?')) e.preventDefault();
+    });
+  });
+})();
+</script>
 {% endblock %}

@@ -113,6 +113,9 @@ pub struct Performance {
     pub updated_at: String,
     pub trashed_at: Option<String>,
     pub state_before_trash: Option<String>,
+    /// Text id when this performance was moved to the trash via its parent
+    /// text/work cascade (`NULL` when trashed independently). Spec §7.4.
+    pub trashed_by_parent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

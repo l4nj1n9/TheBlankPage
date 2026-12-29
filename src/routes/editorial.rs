@@ -674,19 +674,6 @@ pub async fn empty_trash(
     if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
         return r;
     }
-    // Performances have a separate lifecycle; emptying trash purges them too.
-    let trashed_perfs = match crate::performance_store::list_performances(&state.db).await {
-        Ok(v) => v,
-        Err(e) => return bad(e),
-    };
-    for p in trashed_perfs
-        .into_iter()
-        .filter(|p| p.status == crate::performance::PerformanceStatus::Trashed)
-    {
-        if let Err(e) = crate::performance_store::purge_performance(&state.db, &p.id).await {
-            return bad(e);
-        }
-    }
     match editorial_store::empty_trash(&state.db).await {
         Ok(_) => Redirect::to("/author/trash").into_response(),
         Err(e) => bad(e),
@@ -947,6 +934,8 @@ struct TrashPerformanceItem {
     id: String,
     title: String,
     trashed_at: String,
+    text_title: Option<String>,
+    parent_deleted: bool,
 }
 
 pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -1000,17 +989,33 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
             parent_deleted: r.deleted_by_parent_id.is_some(),
         });
     }
-    let performances = crate::performance_store::list_performances(&state.db)
+    let mut performances = Vec::new();
+    for p in crate::performance_store::list_performances(&state.db)
         .await
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.status == crate::performance::PerformanceStatus::Trashed)
-        .map(|p| TrashPerformanceItem {
+    {
+        let (text_title, parent_text_deleted) = match p.text_id.as_deref() {
+            Some(tid) => match editorial_store::get_text(&state.db, tid)
+                .await
+                .ok()
+                .flatten()
+            {
+                Some(t) => (Some(t.title), t.deleted_at.is_some()),
+                None => (None, false),
+            },
+            None => (None, false),
+        };
+        let parent_deleted = p.trashed_by_parent_id.is_some() || parent_text_deleted;
+        performances.push(TrashPerformanceItem {
             id: p.id,
             title: p.title,
             trashed_at: p.trashed_at.unwrap_or_default(),
-        })
-        .collect();
+            text_title,
+            parent_deleted,
+        });
+    }
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,

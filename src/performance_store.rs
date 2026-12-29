@@ -58,13 +58,46 @@ fn row_to_performance(row: sqlx::sqlite::SqliteRow) -> Result<Performance, Perfo
         updated_at: row.get("updated_at"),
         trashed_at: row.get("trashed_at"),
         state_before_trash: row.get("state_before_trash"),
+        trashed_by_parent_id: row
+            .try_get::<Option<String>, _>("trashed_by_parent_id")
+            .unwrap_or(None),
     })
+}
+
+/// Ensure the linked text (and its parent work) is neither deleted nor trashed.
+/// A child object cannot live outside the trash while its editorial parent is in
+/// the trash (spec §6/§7).
+pub async fn ensure_linked_text_available(
+    pool: &SqlitePool,
+    text_id: Option<&str>,
+) -> Result<(), PerformanceError> {
+    let Some(tid) = text_id.filter(|s| !s.trim().is_empty()) else {
+        return Ok(());
+    };
+    let text = crate::editorial_store::get_text(pool, tid)
+        .await
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?
+        .ok_or_else(|| PerformanceError::InvalidInput("linked text not found".into()))?;
+    if text.deleted_at.is_some() {
+        return Err(PerformanceError::Conflict("linked text is in trash".into()));
+    }
+    let work = crate::editorial_store::get_work(pool, &text.work_id)
+        .await
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?
+        .ok_or_else(|| PerformanceError::InvalidInput("linked work not found".into()))?;
+    if work.deleted_at.is_some() {
+        return Err(PerformanceError::Conflict(
+            "linked text's parent work is in trash".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn create_performance(
     pool: &SqlitePool,
     input: CreatePerformanceInput,
 ) -> Result<Performance, PerformanceError> {
+    ensure_linked_text_available(pool, input.text_id.as_deref()).await?;
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(PerformanceError::InvalidInput("title is required".into()));
@@ -253,6 +286,7 @@ pub async fn start_performance(
             });
         }
     }
+    ensure_linked_text_available(pool, perf.text_id.as_deref()).await?;
     let active_count: (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM performances WHERE status = 'active'")
             .fetch_one(pool)
@@ -425,7 +459,7 @@ pub async fn trash_performance(
     }
     let now = now_rfc3339();
     let res = sqlx::query(
-        "UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=?2, updated_at=?1 WHERE id=?3 AND status=?4"
+        "UPDATE performances SET status='trashed', trashed_at=?1, state_before_trash=?2, trashed_by_parent_id=NULL, updated_at=?1 WHERE id=?3 AND status=?4"
     ).bind(&now).bind(before.as_str()).bind(id).bind(before.as_str()).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(
@@ -494,6 +528,12 @@ pub async fn restore_performance(
             to: PerformanceStatus::Draft,
         });
     }
+    if perf.trashed_by_parent_id.is_some() {
+        return Err(PerformanceError::Conflict(
+            "performance was trashed with its parent text; restore the parent first".into(),
+        ));
+    }
+    ensure_linked_text_available(pool, perf.text_id.as_deref()).await?;
     let target = perf
         .state_before_trash
         .clone()
@@ -507,7 +547,7 @@ pub async fn restore_performance(
     }
     let now = now_rfc3339();
     let res = sqlx::query(
-        "UPDATE performances SET status=?1, trashed_at=NULL, state_before_trash=NULL, updated_at=?2 WHERE id=?3 AND status='trashed'"
+        "UPDATE performances SET status=?1, trashed_at=NULL, state_before_trash=NULL, trashed_by_parent_id=NULL, updated_at=?2 WHERE id=?3 AND status='trashed'"
     ).bind(target.as_str()).bind(&now).bind(id).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Err(PerformanceError::Conflict(
@@ -1062,7 +1102,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn purging_text_detaches_surviving_performance() {
+    async fn trash_text_trashes_associated_performance_and_purge_removes_only_trashed_subtree() {
         let pool = test_pool().await;
         let (_work, text) = crate::editorial_store::create_text_with_auto_work(
             &pool,
@@ -1073,34 +1113,55 @@ mod tests {
         )
         .await
         .unwrap();
-        let perf = create_performance(
+        let (_w2, other_text) = crate::editorial_store::create_text_with_auto_work(
             &pool,
-            CreatePerformanceInput {
-                title: "P".into(),
-                description: None,
-                planned_start_at: None,
-                planned_duration_minutes: None,
-                target_kind: None,
-                target_value: None,
-                published: Some(false),
-                visibility: None,
-                start_at_time: None,
-                end_at_scheduled_time: None,
-                show_spectator_count: None,
-                scheduled: None,
-                text_id: Some(text.id.clone()),
-            },
+            None,
+            "Other",
+            "",
+            crate::editorial::Visibility::Private,
         )
         .await
         .unwrap();
-        crate::editorial_store::trash_text(&pool, &text.id)
+        let input = |title: &str, tid: &str| CreatePerformanceInput {
+            title: title.into(),
+            description: None,
+            planned_start_at: None,
+            planned_duration_minutes: None,
+            target_kind: None,
+            target_value: None,
+            published: Some(false),
+            visibility: None,
+            start_at_time: None,
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: None,
+            text_id: Some(tid.to_string()),
+        };
+        let perf = create_performance(&pool, input("P", &text.id))
             .await
             .unwrap();
-        crate::editorial_store::purge_text(&pool, &text.id)
+        let other_perf = create_performance(&pool, input("P-other", &other_text.id))
             .await
             .unwrap();
 
-        let surviving = get_performance(&pool, &perf.id).await.unwrap().unwrap();
-        assert_eq!(surviving.text_id, None);
+        // Spec §7.2: moving text to trash also moves its associated performances.
+        crate::editorial_store::trash_text(&pool, &text.id)
+            .await
+            .unwrap();
+        let trashed = get_performance(&pool, &perf.id).await.unwrap().unwrap();
+        assert_eq!(trashed.status, PerformanceStatus::Trashed);
+
+        // Purging the trashed text permanently deletes its trashed performance,
+        // while unrelated performances on other texts are untouched.
+        crate::editorial_store::purge_text(&pool, &text.id)
+            .await
+            .unwrap();
+        assert!(get_performance(&pool, &perf.id).await.unwrap().is_none());
+        let surviving = get_performance(&pool, &other_perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(surviving.text_id.as_deref(), Some(other_text.id.as_str()));
+        assert_eq!(surviving.status, PerformanceStatus::Draft);
     }
 }

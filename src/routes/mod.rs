@@ -2860,6 +2860,183 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editorial_trash_cascade_hides_and_restores_performances_per_spec() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Trashed Text",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Cascade Perf".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(true),
+                text_id: Some(text.id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        // Public performance page is visible before trashing.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Work page warns about cascading texts, revisions and performances (§7.1).
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/author/works/{}", work.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("associated performances"), "{html}");
+
+        // Trash the text via HTTP: associated performance moves to trash too (§7.2).
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/trash", text.id))
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        let p_after = crate::performance_store::get_performance(&state.db, &perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            p_after.status,
+            crate::performance::PerformanceStatus::Trashed
+        );
+        // Hidden from public readers while in trash.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Trash page hides individual restore for cascade-trashed performance.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author/trash")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("Restore its text first"));
+        assert!(!html.contains(&format!("/author/performances/{}/restore", perf.id)));
+
+        // Individual restore endpoint also rejects it.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/restore", perf.id))
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Restoring the text restores the performance and its public visibility.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/texts/{}/restore", text.id))
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn trusted_proxy_isolates_rate_limits_per_client_ip() {
         let mut state = test_state().await;
         state.config.trust_proxy = true;

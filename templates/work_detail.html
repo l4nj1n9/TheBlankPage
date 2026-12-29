@@ -28,11 +28,11 @@
     </div>
     <div class="form-actions"><button type="submit" class="btn-secondary">Update visibility</button></div>
   </form>
-  <form method="post" action="/author/works/{{ work_id }}/trash" style="margin-top:.75rem;">
+  <form method="post" action="/author/works/{{ work_id }}/trash" class="confirm-form" data-confirm="Move this work to the trash? Its contained texts and their associated revisions and performances will also be moved to the trash." style="margin-top:.75rem;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move work to trash</button>
   </form>
-  <p class="muted">Moving a work to the trash also moves its texts and revisions to the trash. Items deleted independently stay deleted when the work is restored. Performances have a separate trash lifecycle.</p>
+  <p class="muted">Moving a work to the trash also moves its texts, their revisions and associated performances to the trash. Items deleted independently stay deleted when the work is restored.</p>
 </section>
 <section class="form-card">
   <h2>Add text</h2>
@@ -66,4 +66,13 @@
   </table>
   {% endif %}
 </section>
+<script>
+(() => {
+  document.querySelectorAll('form.confirm-form[data-confirm]').forEach((f) => {
+    f.addEventListener('submit', (e) => {
+      if (!window.confirm(f.dataset.confirm || 'Are you sure?')) e.preventDefault();
+    });
+  });
+})();
+</script>
 {% endblock %}

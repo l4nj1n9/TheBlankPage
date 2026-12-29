@@ -800,6 +800,304 @@ mod tests {
             Visibility::Public
         );
     }
+
+    async fn make_perf(
+        pool: &SqlitePool,
+        title: &str,
+        text_id: &str,
+        scheduled: bool,
+    ) -> crate::performance::Performance {
+        crate::performance_store::create_performance(
+            pool,
+            crate::performance::CreatePerformanceInput {
+                title: title.into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(scheduled),
+                text_id: Some(text_id.to_string()),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn trash_text_cascades_to_performances_and_preserves_independent_trash() {
+        use crate::performance::PerformanceStatus;
+        use crate::performance_store::{get_performance, restore_performance, trash_performance};
+        let pool = test_pool().await;
+        let (_work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let p1 = make_perf(&pool, "P1", &text.id, true).await;
+        let p2 = make_perf(&pool, "P2", &text.id, false).await;
+        // P2 is trashed independently before the text.
+        trash_performance(&pool, &p2.id).await.unwrap();
+
+        trash_text(&pool, &text.id).await.unwrap();
+
+        let g1 = get_performance(&pool, &p1.id).await.unwrap().unwrap();
+        assert_eq!(g1.status, PerformanceStatus::Trashed);
+        assert_eq!(g1.trashed_by_parent_id.as_deref(), Some(text.id.as_str()));
+        assert_eq!(g1.state_before_trash.as_deref(), Some("scheduled"));
+        assert!(g1.trashed_at.is_some());
+
+        let g2 = get_performance(&pool, &p2.id).await.unwrap().unwrap();
+        assert_eq!(g2.status, PerformanceStatus::Trashed);
+        assert_eq!(g2.trashed_by_parent_id, None);
+
+        // Neither cascade-trashed nor independently-trashed performances can be
+        // restored individually while their parent text is still in the trash.
+        assert!(restore_performance(&pool, &p1.id).await.is_err());
+        assert!(restore_performance(&pool, &p2.id).await.is_err());
+
+        restore_text(&pool, &text.id).await.unwrap();
+
+        // P1 was trashed via the text: restored to its exact prior status.
+        let r1 = get_performance(&pool, &p1.id).await.unwrap().unwrap();
+        assert_eq!(r1.status, PerformanceStatus::Scheduled);
+        assert!(r1.trashed_at.is_none());
+        assert!(r1.state_before_trash.is_none());
+        assert!(r1.trashed_by_parent_id.is_none());
+
+        // P2 was deleted independently BEFORE the text: restoring the text must
+        // NOT accidentally restore P2 (spec §7.2/§7.4).
+        let r2 = get_performance(&pool, &p2.id).await.unwrap().unwrap();
+        assert_eq!(r2.status, PerformanceStatus::Trashed);
+        // Once the parent text is live, P2 can be restored individually.
+        restore_performance(&pool, &p2.id).await.unwrap();
+        assert_eq!(
+            get_performance(&pool, &p2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Draft
+        );
+    }
+
+    #[tokio::test]
+    async fn trash_work_cascades_performances_and_restores_only_with_restored_texts() {
+        use crate::performance::PerformanceStatus;
+        use crate::performance_store::{
+            create_performance, get_performance, restore_performance, trash_performance,
+        };
+        let pool = test_pool().await;
+        let work = create_work(&pool, "W", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t1 = create_text(&pool, &work.id, "T1", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t2 = create_text(&pool, &work.id, "T2", "", Visibility::Private)
+            .await
+            .unwrap();
+        let p1 = make_perf(&pool, "P1-on-T1", &t1.id, true).await;
+        let p2 = make_perf(&pool, "P2-on-T2", &t2.id, true).await;
+        let p3 = make_perf(&pool, "P3-indep-on-T2", &t2.id, false).await;
+
+        // T1 trashed independently (cascades to P1 with parent context T1).
+        trash_text(&pool, &t1.id).await.unwrap();
+        // P3 trashed independently (no parent context).
+        trash_performance(&pool, &p3.id).await.unwrap();
+
+        trash_work(&pool, &work.id).await.unwrap();
+
+        assert_eq!(
+            get_performance(&pool, &p2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .trashed_by_parent_id
+                .as_deref(),
+            Some(t2.id.as_str())
+        );
+
+        restore_work(&pool, &work.id).await.unwrap();
+
+        assert!(
+            get_work(&pool, &work.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(
+            get_text(&pool, &t2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        // T1 was deleted independently: restore_work must NOT restore it.
+        assert!(
+            get_text(&pool, &t1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+
+        // P2 came back to its pre-trash status; P1 stays in trash because T1 is still trashed; P3 independent.
+        assert_eq!(
+            get_performance(&pool, &p2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Scheduled
+        );
+        assert_eq!(
+            get_performance(&pool, &p1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Trashed
+        );
+        assert_eq!(
+            get_performance(&pool, &p3.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Trashed
+        );
+        // Individual restore of P1 is rejected while T1 is in trash.
+        assert!(restore_performance(&pool, &p1.id).await.is_err());
+
+        // Creating a new performance on a trashed text is refused at store level too.
+        let bad_create = create_performance(
+            &pool,
+            crate::performance::CreatePerformanceInput {
+                title: "Nope".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: None,
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: None,
+                text_id: Some(t1.id.clone()),
+            },
+        )
+        .await;
+        assert!(bad_create.is_err());
+
+        // Restoring T1 now restores P1 (and leaves P3 in trash).
+        restore_text(&pool, &t1.id).await.unwrap();
+        assert_eq!(
+            get_performance(&pool, &p1.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Scheduled
+        );
+        assert_eq!(
+            get_performance(&pool, &p3.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Trashed
+        );
+    }
+
+    #[tokio::test]
+    async fn active_performance_blocks_parent_trash_until_ended() {
+        use crate::performance::PerformanceStatus;
+        use crate::performance_store::{end_performance, get_performance, start_performance};
+        let pool = test_pool().await;
+        let (work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let p = make_perf(&pool, "Live", &text.id, true).await;
+        start_performance(&pool, &p.id).await.unwrap();
+
+        assert!(trash_text(&pool, &text.id).await.is_err());
+        assert!(trash_work(&pool, &work.id).await.is_err());
+        assert!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+
+        end_performance(&pool, &p.id).await.unwrap();
+        trash_text(&pool, &text.id).await.unwrap();
+        let gp = get_performance(&pool, &p.id).await.unwrap().unwrap();
+        assert_eq!(gp.status, PerformanceStatus::Trashed);
+        assert_eq!(gp.state_before_trash.as_deref(), Some("completed"));
+
+        restore_text(&pool, &text.id).await.unwrap();
+        assert_eq!(
+            get_performance(&pool, &p.id).await.unwrap().unwrap().status,
+            PerformanceStatus::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn purge_trashed_text_removes_trashed_performances_but_preserves_surviving_revisions() {
+        use crate::performance_store::{get_performance, trash_performance};
+        let pool = test_pool().await;
+        let (work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let (_w2, other_text) =
+            create_text_with_auto_work(&pool, None, "Other", "", Visibility::Private)
+                .await
+                .unwrap();
+        let p = make_perf(&pool, "P", &text.id, true).await;
+        // A revision on an unrelated surviving text cites this performance as provenance.
+        let surviving_rev = create_revision(
+            &pool,
+            &other_text.id,
+            "keep my content",
+            RevisionSource::Performance,
+            Some(&p.id),
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Also an independently trashed standalone performance and a revision reference.
+        let p2 = make_perf(&pool, "P2", &text.id, false).await;
+        trash_performance(&pool, &p2.id).await.unwrap();
+
+        trash_text(&pool, &text.id).await.unwrap();
+        purge_text(&pool, &text.id).await.unwrap();
+
+        assert!(get_text(&pool, &text.id).await.unwrap().is_none());
+        assert!(get_performance(&pool, &p.id).await.unwrap().is_none());
+        assert!(get_performance(&pool, &p2.id).await.unwrap().is_none());
+        assert!(get_work(&pool, &work.id).await.unwrap().is_some());
+
+        let rev = get_revision(&pool, &surviving_rev.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rev.content_text, "keep my content");
+        assert_eq!(rev.performance_id, None);
+        assert!(rev.deleted_at.is_none());
+    }
 }
 
 pub async fn update_work(
@@ -913,6 +1211,19 @@ pub async fn set_revision_visibility(
 pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let now = now_rfc3339();
     let mut tx = pool.begin().await?;
+    // A live performance must be stopped/cancelled before its text/work is trashed
+    // so its final revision is never lost or written to a trashed text.
+    let active_perfs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM performances WHERE status='active' AND text_id IN (SELECT id FROM texts WHERE work_id=?1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_perfs > 0 {
+        return Err(EditorialError::Conflict(
+            "cannot trash work while a performance on one of its texts is active".into(),
+        ));
+    }
     let res = sqlx::query("UPDATE works SET deleted_at=?1, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
@@ -921,7 +1232,19 @@ pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=?2, updated_at=?1 WHERE work_id=?3 AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
     // mark revisions under texts of this work that are not deleted.
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
-    // Performances have their own trash lifecycle (status/trashed_at); do not touch them here.
+    // Spec §7.1: associated performances move to the trash too. Performances already
+    // trashed independently keep their own context (trashed_by_parent_id IS NULL or
+    // their earlier parent text id), and state_before_trash records the exact status.
+    // `trashed_by_parent_id` is set to the immediate text id so restoration follows
+    // whether that text itself is restored.
+    sqlx::query(
+        "UPDATE performances SET state_before_trash=status, status='trashed', trashed_at=?1, trashed_by_parent_id=text_id, updated_at=?1 \
+         WHERE status IN ('draft','scheduled','completed','cancelled') AND text_id IN (SELECT id FROM texts WHERE work_id=?2)",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -936,7 +1259,20 @@ pub async fn restore_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
     // restore descendants deleted by this work only
     sqlx::query("UPDATE texts SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE work_id=?2 AND deleted_by_parent_id=?2").bind(&now).bind(id).execute(&mut *tx).await?;
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
-    // Performances are not editorial-trash children; their lifecycle is separate.
+    // Restore performances trashed via their text, only for texts that are now live
+    // (texts independently trashed before this work remain deleted, and their
+    // cascade-trashed performances stay deleted with them). Spec §7.1/§7.4.
+    sqlx::query(
+        "UPDATE performances \
+         SET status=CASE WHEN state_before_trash IN ('draft','scheduled','completed','cancelled') THEN state_before_trash ELSE 'draft' END, \
+             trashed_at=NULL, state_before_trash=NULL, trashed_by_parent_id=NULL, updated_at=?1 \
+         WHERE status='trashed' AND trashed_by_parent_id=text_id \
+           AND text_id IN (SELECT id FROM texts WHERE work_id=?2 AND deleted_at IS NULL)",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -944,12 +1280,32 @@ pub async fn restore_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
 pub async fn trash_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let now = now_rfc3339();
     let mut tx = pool.begin().await?;
+    let active_perfs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM performances WHERE text_id=?1 AND status='active'",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_perfs > 0 {
+        return Err(EditorialError::Conflict(
+            "cannot trash text while a performance on it is active".into(),
+        ));
+    }
     let res = sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=NULL, updated_at=?1 WHERE id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
     sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
-    // Performances have their own trash lifecycle (status/trashed_at); do not touch them here.
+    // Spec §7.2: associated performances move to the trash with the text; ones
+    // already trashed independently are untouched.
+    sqlx::query(
+        "UPDATE performances SET state_before_trash=status, status='trashed', trashed_at=?1, trashed_by_parent_id=?2, updated_at=?1 \
+         WHERE text_id=?2 AND status IN ('draft','scheduled','completed','cancelled')",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -970,7 +1326,17 @@ pub async fn restore_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
         return Err(EditorialError::NotFound);
     }
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
-    // Performances are not editorial-trash children; their lifecycle is separate.
+    // Restore only performances moved to trash via this text (spec §7.2/§7.4).
+    sqlx::query(
+        "UPDATE performances \
+         SET status=CASE WHEN state_before_trash IN ('draft','scheduled','completed','cancelled') THEN state_before_trash ELSE 'draft' END, \
+             trashed_at=NULL, state_before_trash=NULL, trashed_by_parent_id=NULL, updated_at=?1 \
+         WHERE text_id=?2 AND status='trashed' AND trashed_by_parent_id=?2",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1063,13 +1429,54 @@ pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), Editori
     Ok(())
 }
 
-/// Detach surviving performances from texts that are about to be permanently deleted.
-/// Performances have an independent lifecycle (spec §7.5); they are not silently deleted.
+/// Permanently delete already-trashed performances selected by `ids`, detaching
+/// provenance links from any surviving revisions (spec §7.5: never silently
+/// delete a surviving revision when a performance is permanently deleted).
+async fn purge_trashed_performance_ids(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ids: Vec<String>,
+) -> Result<(), sqlx::Error> {
+    for id in ids {
+        let log_id: Option<String> =
+            sqlx::query_scalar("SELECT log_id FROM performances WHERE id=?1 AND status='trashed'")
+                .bind(&id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .flatten();
+        let Some(log_id) = log_id else {
+            continue;
+        };
+        sqlx::query("UPDATE revisions SET performance_id=NULL WHERE performance_id=?1")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM event_log_events WHERE log_id=?1")
+            .bind(&log_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM performance_snapshots WHERE log_id=?1")
+            .bind(&log_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM subscriptions WHERE performance_id=?1")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM performances WHERE id=?1 AND status='trashed'")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Detach surviving (non-trashed) performances from texts that are about to be
+/// permanently deleted, and clear cascade-trash parent pointers (spec §7.5).
 async fn detach_performances_from_trashed_texts(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE deleted_at IS NOT NULL)",
+        "UPDATE performances SET text_id=NULL, trashed_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE deleted_at IS NOT NULL)",
     )
     .execute(&mut **tx)
     .await?;
@@ -1081,7 +1488,7 @@ async fn detach_performances_from_trashed_texts_of_work(
     work_id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE performances SET text_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)",
+        "UPDATE performances SET text_id=NULL, trashed_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1)",
     )
     .bind(work_id)
     .execute(&mut **tx)
@@ -1093,7 +1500,7 @@ async fn detach_performances_from_text(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     text_id: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE performances SET text_id=NULL WHERE text_id=?1")
+    sqlx::query("UPDATE performances SET text_id=NULL, trashed_by_parent_id=NULL WHERE text_id=?1")
         .bind(text_id)
         .execute(&mut **tx)
         .await?;
@@ -1102,8 +1509,14 @@ async fn detach_performances_from_text(
 
 pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
-    // Delete trashed editorial objects. Performances have a separate lifecycle,
-    // but their text_id FK must be detached before texts disappear.
+    // Spec §7.1/§7.5: emptying the trash permanently deletes all items in it
+    // (works, texts, revisions, and performances in trash) atomically, while
+    // detaching provenance references on surviving revisions.
+    let trashed_perf_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM performances WHERE status='trashed'")
+            .fetch_all(&mut *tx)
+            .await?;
+    purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_trashed_texts(&mut tx).await?;
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
         .execute(&mut *tx)
@@ -1118,7 +1531,8 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
     Ok(())
 }
 
-/// Permanently delete a trashed work and any trashed descendants it owns.
+/// Permanently delete a trashed work and any trashed descendants it owns
+/// (trashed texts, trashed revisions and trashed performances of its texts).
 pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
     let exists: Option<String> =
@@ -1129,6 +1543,13 @@ pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    let trashed_perf_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM performances WHERE status='trashed' AND text_id IN (SELECT id FROM texts WHERE work_id=?1)",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_trashed_texts_of_work(&mut tx, id).await?;
     // Delete children first to satisfy FK constraints.
     sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL AND text_id IN (SELECT id FROM texts WHERE work_id=?1)")
@@ -1150,7 +1571,8 @@ pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     Ok(())
 }
 
-/// Permanently delete a trashed text and its trashed revisions.
+/// Permanently delete a trashed text, its trashed revisions, and performances
+/// that are in the trash; detach provenance on any surviving records (§7.5).
 pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
     let exists: Option<String> =
@@ -1161,6 +1583,12 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if exists.is_none() {
         return Err(EditorialError::NotFound);
     }
+    let trashed_perf_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM performances WHERE text_id=?1 AND status='trashed'")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_text(&mut tx, id).await?;
     sqlx::query("DELETE FROM revisions WHERE text_id=?1 AND deleted_at IS NOT NULL")
         .bind(id)

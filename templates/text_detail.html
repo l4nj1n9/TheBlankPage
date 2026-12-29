@@ -114,10 +114,19 @@
 
 <section class="form-card">
   <h2>Danger zone</h2>
-  <form method="post" action="/author/texts/{{ text_id }}/trash">
+  <form method="post" action="/author/texts/{{ text_id }}/trash" class="confirm-form" data-confirm="Move this text to the trash? Its revisions and associated performances will also be moved to the trash.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn-secondary">Move text to trash</button>
   </form>
-  <p class="muted">Moving a text to the trash also moves its revisions to the trash. Revisions deleted independently stay deleted when the text is restored. Performances have a separate trash lifecycle.</p>
+  <p class="muted">Moving a text to the trash also moves its revisions and associated performances to the trash. Items deleted independently stay deleted when the text is restored.</p>
 </section>
+<script>
+(() => {
+  document.querySelectorAll('form.confirm-form[data-confirm]').forEach((f) => {
+    f.addEventListener('submit', (e) => {
+      if (!window.confirm(f.dataset.confirm || 'Are you sure?')) e.preventDefault();
+    });
+  });
+})();
+</script>
 {% endblock %}
