@@ -6,7 +6,7 @@
   <p class="muted">
     From <a href="/works/{{ work_id }}">{{ work_title }}</a> ·
     <a href="/texts/{{ text_id }}">Text</a> ·
-    {{ source }} · {{ created_at }}
+    {{ source }} · <time datetime="{{ created_at }}">{{ created_at_display }}</time>
     {% if performance_id != "" %} · Performance: <a href="/performances/{{ performance_id }}">{{ performance_title }}</a>{% endif %}
   </p>
 </section>

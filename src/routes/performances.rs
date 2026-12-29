@@ -528,6 +528,29 @@ pub async fn performance_api(
     axum::Json(perf).into_response()
 }
 
+/// Lightweight status endpoint for waiting-room / live status polling.
+pub async fn performance_status_api(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    if !can_view_api_performance(&state, &perf, &headers).await {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    axum::Json(serde_json::json!({
+        "id": perf.id,
+        "status": perf.status.as_str(),
+        "planned_start_at": perf.planned_start_at,
+        "log_id": perf.log_id,
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 pub struct EventsQuery {
     pub from_seq: Option<i64>,
@@ -646,6 +669,8 @@ pub struct PerformanceListItem {
     pub title: String,
     pub status: String,
     pub start_at: String,
+    pub start_at_display: String,
+    pub can_replay: bool,
     pub log_id: String,
     pub published: String,
 }
@@ -654,34 +679,82 @@ pub struct PerformanceListItem {
 #[template(path = "performances.html")]
 struct PerformancesTemplate {
     title: &'static str,
+    is_author: bool,
     performances: Vec<PerformanceListItem>,
     show_repo_link: bool,
 }
 
-pub async fn performances_page(State(state): State<AppState>) -> Response {
+fn public_perf_rank(p: &crate::performance::Performance) -> u8 {
+    match p.status {
+        crate::performance::PerformanceStatus::Active => 0,
+        crate::performance::PerformanceStatus::Scheduled => 1,
+        crate::performance::PerformanceStatus::Completed => 2,
+        _ => 3,
+    }
+}
+
+pub async fn performances_page(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let is_author = crate::auth::check_auth(&state, &headers).await.is_ok();
+    let time_format = crate::datetime::load_time_format(&state.db).await;
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let items = perfs
+    let mut public_perfs: Vec<_> = perfs
         .into_iter()
         .filter(performance_store::is_public_performance)
-        .map(|p| PerformanceListItem {
-            id: p.id,
-            title: p.title,
-            status: p.status.as_str().to_string(),
-            start_at: p.planned_start_at.unwrap_or_default(),
-            log_id: p.log_id,
-            published: if p.published {
-                "yes".into()
+        .collect();
+    // Live first, then upcoming scheduled (soonest first), then recent completed/cancelled.
+    public_perfs.sort_by(|a, b| {
+        public_perf_rank(a).cmp(&public_perf_rank(b)).then_with(|| {
+            if a.status == crate::performance::PerformanceStatus::Scheduled {
+                a.planned_start_at.cmp(&b.planned_start_at)
             } else {
-                "no".into()
-            },
+                b.actual_ended_at
+                    .as_deref()
+                    .or(b.planned_start_at.as_deref())
+                    .cmp(
+                        &a.actual_ended_at
+                            .as_deref()
+                            .or(a.planned_start_at.as_deref()),
+                    )
+            }
+        })
+    });
+    let items = public_perfs
+        .into_iter()
+        .map(|p| {
+            let status = p.status.as_str().to_string();
+            let start_at = p.planned_start_at.unwrap_or_default();
+            let start_at_display = if start_at.is_empty() {
+                String::new()
+            } else {
+                crate::datetime::format_display(&start_at, &time_format)
+            };
+            let can_replay = status == "active" || status == "completed";
+            PerformanceListItem {
+                id: p.id,
+                title: p.title,
+                status,
+                start_at,
+                start_at_display,
+                can_replay,
+                log_id: p.log_id,
+                published: if p.published {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+            }
         })
         .collect();
     Html(
         PerformancesTemplate {
             title: "Performances",
+            is_author,
             performances: items,
             show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         }
@@ -710,19 +783,28 @@ pub async fn author_performances_page(
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    let time_format = crate::datetime::load_time_format(&state.db).await;
     let items = perfs
         .into_iter()
-        .map(|p| PerformanceListItem {
-            id: p.id,
-            title: p.title,
-            status: p.status.as_str().to_string(),
-            start_at: p.planned_start_at.unwrap_or_default(),
-            log_id: p.log_id,
-            published: if p.published {
-                "yes".into()
-            } else {
-                "no".into()
-            },
+        .map(|p| {
+            let status = p.status.as_str().to_string();
+            let start_at = p.planned_start_at.unwrap_or_default();
+            let start_at_display = crate::datetime::format_display(&start_at, &time_format);
+            let can_replay = status == "active" || status == "completed";
+            PerformanceListItem {
+                id: p.id,
+                title: p.title,
+                status,
+                start_at,
+                start_at_display,
+                can_replay,
+                log_id: p.log_id,
+                published: if p.published {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+            }
         })
         .collect();
     Html(
@@ -740,13 +822,15 @@ pub async fn author_performances_page(
 #[derive(Template)]
 #[template(path = "performance.html")]
 struct PerformanceTemplate {
-    title: &'static str,
+    title: String,
     performance_id: String,
     performance_title: String,
     description: String,
     status: String,
     start_at: String,
-    end_at: String,
+    start_at_display: String,
+    end_at_display: String,
+    ended_at_display: String,
     log_id: String,
     target: String,
     spectators: String,
@@ -760,13 +844,17 @@ struct PerformanceTemplate {
     show_repo_link: bool,
 }
 
-pub async fn performance_page(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn performance_page(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
     let perf = match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => p,
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !performance_store::is_public_performance(&perf) {
+    if !can_view_api_performance(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let target = match (perf.target_kind, perf.target_value) {
@@ -774,35 +862,48 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         _ => "None".to_string(),
     };
     let spectators = if perf.show_spectator_count {
-        "live count on author/replay".to_string()
+        "shown on live replay".to_string()
     } else {
-        "hidden".to_string()
+        "hidden by author".to_string()
     };
-    let stored: Option<String> =
+    let has_content = matches!(
+        perf.status,
+        crate::performance::PerformanceStatus::Active
+            | crate::performance::PerformanceStatus::Completed
+    );
+    let stored: Option<String> = if has_content {
         sqlx::query_scalar("SELECT final_text FROM performances WHERE id = ?1")
             .bind(&perf.id)
             .fetch_optional(&state.db)
             .await
             .ok()
-            .flatten();
+            .flatten()
+    } else {
+        None
+    };
     let text = if let Some(t) = stored {
         t
-    } else {
+    } else if has_content {
         let evs = events::store::read_events(&state.db, &perf.log_id)
             .await
             .unwrap_or_default();
         events::state::replay(&evs)
             .map(|s| s.text)
             .unwrap_or_default()
+    } else {
+        String::new()
     };
     let words = text.split_whitespace().count();
     let chars = text.chars().count();
-    let event_count: i64 =
+    let event_count: i64 = if has_content {
         sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id = ?1")
             .bind(&perf.log_id)
             .fetch_one(&state.db)
             .await
-            .unwrap_or(0i64);
+            .unwrap_or(0i64)
+    } else {
+        0
+    };
     let duration = match (&perf.actual_started_at, &perf.actual_ended_at) {
         (Some(s), Some(e)) => match (
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339),
@@ -838,14 +939,33 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
         (String::new(), String::new())
     };
 
+    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let start_at = perf.planned_start_at.unwrap_or_default();
+    let start_at_display = if start_at.is_empty() {
+        String::new()
+    } else {
+        crate::datetime::format_display(&start_at, &time_format)
+    };
+    let end_at_display = if end_at.is_empty() {
+        String::new()
+    } else {
+        crate::datetime::format_display(&end_at, &time_format)
+    };
+    let ended_at_display = perf
+        .actual_ended_at
+        .as_deref()
+        .map(|s| crate::datetime::format_display(s, &time_format))
+        .unwrap_or_default();
     let tpl = PerformanceTemplate {
-        title: "Performance",
+        title: perf.title.clone(),
         performance_id: perf.id.clone(),
         performance_title: perf.title,
         description: perf.description,
         status: perf.status.as_str().to_string(),
-        start_at: perf.planned_start_at.unwrap_or_default(),
-        end_at,
+        start_at,
+        start_at_display,
+        end_at_display,
+        ended_at_display,
         log_id: perf.log_id,
         target,
         spectators,
@@ -864,7 +984,8 @@ pub async fn performance_page(State(state): State<AppState>, Path(id): Path<Stri
 #[derive(Template)]
 #[template(path = "performance_text.html")]
 struct PerformanceTextTemplate {
-    title: &'static str,
+    title: String,
+    text_label: String,
     performance_id: String,
     performance_title: String,
     log_id: String,
@@ -875,13 +996,14 @@ struct PerformanceTextTemplate {
 pub async fn performance_text_page(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let perf = match performance_store::get_performance(&state.db, &id).await {
         Ok(Some(p)) => p,
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !performance_store::is_public_performance(&perf) {
+    if !can_view_api_performance(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let stored: Option<String> =
@@ -903,8 +1025,14 @@ pub async fn performance_text_page(
             Err(_) => events::state::replay_best_effort(&evs).text,
         }
     };
+    let text_label = if perf.status == crate::performance::PerformanceStatus::Completed {
+        "Final text"
+    } else {
+        "Current text"
+    };
     let tpl = PerformanceTextTemplate {
-        title: "Final text",
+        title: format!("{text_label} — {}", perf.title),
+        text_label: text_label.to_string(),
         performance_id: perf.id,
         performance_title: perf.title,
         log_id: perf.log_id,

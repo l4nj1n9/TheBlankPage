@@ -3,21 +3,27 @@
 <section class="hero">
   <p class="eyebrow">Performances</p>
   <h1>Performances</h1>
-  <p class="lede"><a href="/performances/new">Create a new performance</a></p>
+  {% if is_author %}
+  <p class="lede"><a class="btn-primary" href="/performances/new">Create a new performance</a> · <a href="/author/performances">Manage all performances</a></p>
+  {% else %}
+  <p class="lede">Live writing sessions, upcoming performances and past replays.</p>
+  {% endif %}
 </section>
 <section>
   {% if performances.is_empty() %}
-  <p class="muted">No performances yet.</p>
+  <p class="muted">No public performances yet.</p>
   {% else %}
-  <ul>
+  <ul class="performance-list">
     {% for p in performances %}
     <li>
       <a href="/performances/{{ p.id }}">{{ p.title }}</a>
-      <span class="muted">— {{ p.status }}{% if p.start_at != "" %} · {{ p.start_at }}{% endif %}</span>
-      <span class="muted">(<a href="/author/performances/{{ p.id }}">author</a>, <a href="/replay?log_id={{ p.log_id }}">replay</a>)</span>
+      <span class="muted"> — {{ p.status }}{% if p.start_at_display != "" %} · <time datetime="{{ p.start_at }}">{{ p.start_at_display }}</time>{% endif %}</span>
+      {% if p.can_replay %} <span class="muted">(<a href="/replay?log_id={{ p.log_id }}">{% if p.status == "active" %}watch live{% else %}replay{% endif %}</a>)</span>{% endif %}
+      {% if is_author %} <span class="muted">(<a href="/author/performances/{{ p.id }}">manage</a>)</span>{% endif %}
     </li>
     {% endfor %}
   </ul>
   {% endif %}
+  <p class="muted"><a href="/feed.xml">RSS feed</a> · <a href="/calendar.ics">Calendar (ICS)</a></p>
 </section>
 {% endblock %}

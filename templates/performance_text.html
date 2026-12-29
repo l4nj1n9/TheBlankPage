@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="hero">
-  <p class="eyebrow">Final text</p>
+  <p class="eyebrow">{{ text_label }}</p>
   <h1>{{ performance_title }}</h1>
-  <p class="muted"><a href="/performances/{{ performance_id }}">Back to performance</a> · <a href="/replay?log_id={{ log_id }}">Replay</a></p>
+  <p class="muted"><a href="/performances/{{ performance_id }}">Back to performance</a> · <a href="/replay?log_id={{ log_id }}">{% if text_label == "Final text" %}Replay{% else %}Live / replay{% endif %}</a></p>
 </section>
 <section>
   <pre class="final-text">{{ text }}</pre>

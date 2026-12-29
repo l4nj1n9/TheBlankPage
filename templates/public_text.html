@@ -22,7 +22,7 @@
   <ul>
     {% for r in revisions %}
     <li>
-      <a href="/texts/{{ r.text_id }}/revisions/{{ r.id }}">{{ r.created_at }} · {{ r.source }}</a>
+      <a href="/texts/{{ r.text_id }}/revisions/{{ r.id }}"><time datetime="{{ r.created_at }}">{{ r.created_at_display }}</time> · {{ r.source }}</a>
       {% if r.is_current %}<span class="muted">(current)</span>{% endif %}
     </li>
     {% endfor %}

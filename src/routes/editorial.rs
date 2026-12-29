@@ -695,7 +695,7 @@ pub async fn empty_trash(
 #[derive(Template)]
 #[template(path = "public_work.html")]
 struct PublicWorkTemplate {
-    title: &'static str,
+    title: String,
     work_title: String,
     work_description: String,
     texts: Vec<PublicTextItem>,
@@ -726,7 +726,7 @@ pub async fn public_work_page(State(state): State<AppState>, Path(id): Path<Stri
         })
         .collect();
     html(PublicWorkTemplate {
-        title: "Work",
+        title: work.title.clone(),
         work_title: work.title,
         work_description: work.description,
         texts: items,
@@ -737,7 +737,7 @@ pub async fn public_work_page(State(state): State<AppState>, Path(id): Path<Stri
 #[derive(Template)]
 #[template(path = "public_text.html")]
 struct PublicTextTemplate {
-    title: &'static str,
+    title: String,
     text_title: String,
     work_id: String,
     work_title: String,
@@ -753,6 +753,7 @@ struct PublicRevisionItem {
     id: String,
     text_id: String,
     created_at: String,
+    created_at_display: String,
     source: String,
     is_current: bool,
 }
@@ -787,14 +788,19 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(v) => v,
         Err(e) => return ise(e),
     };
+    let time_format = crate::datetime::load_time_format(&state.db).await;
     let items = revisions
         .into_iter()
-        .map(|r| PublicRevisionItem {
-            id: r.id,
-            text_id: text.id.clone(),
-            created_at: r.created_at,
-            source: r.source.to_string(),
-            is_current: r.is_current,
+        .map(|r| {
+            let created_at_display = crate::datetime::format_display(&r.created_at, &time_format);
+            PublicRevisionItem {
+                id: r.id,
+                text_id: text.id.clone(),
+                created_at: r.created_at,
+                created_at_display,
+                source: r.source.to_string(),
+                is_current: r.is_current,
+            }
         })
         .collect();
     let content = rev
@@ -828,7 +834,7 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         Err(e) => return ise(e),
     };
     html(PublicTextTemplate {
-        title: "Text",
+        title: text.title.clone(),
         text_title: text.title,
         work_id: work.id,
         work_title: work.title,
@@ -845,12 +851,13 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
 #[derive(Template)]
 #[template(path = "public_revision.html")]
 struct PublicRevisionTemplate {
-    title: &'static str,
+    title: String,
     text_id: String,
     text_title: String,
     work_id: String,
     work_title: String,
     created_at: String,
+    created_at_display: String,
     source: String,
     content: String,
     performance_id: String,
@@ -890,13 +897,16 @@ pub async fn public_revision_page(
         (String::new(), String::new())
     };
 
+    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let created_at_display = crate::datetime::format_display(&rev.created_at, &time_format);
     html(PublicRevisionTemplate {
-        title: "Revision",
+        title: format!("{} — revision", text.title),
         text_id: text.id,
         text_title: text.title,
         work_id: work.id,
         work_title: work.title,
         created_at: rev.created_at,
+        created_at_display,
         source: rev.source.to_string(),
         content: rev.content_text,
         performance_id,

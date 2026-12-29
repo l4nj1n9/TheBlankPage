@@ -5,7 +5,7 @@
 <section class="hero">
   <p class="eyebrow">Next performance</p>
   <h1>{{ next_title }}</h1>
-  <p class="lede">{% if next_when != "" %}Starts: {{ next_when }}{% else %}Scheduled{% endif %}</p>
+  <p class="lede">{% if next_when != "" %}Starts: <time datetime="{{ next_when_iso }}">{{ next_when }}</time>{% else %}Scheduled{% endif %}</p>
   <p><a class="btn-primary" href="/performances/{{ next_id }}">View performance</a></p>
 </section>
 {% endif %}
@@ -32,7 +32,7 @@
     <h2>Next performance</h2>
     {% if next_title != "" %}
     <p>{{ next_title }}</p>
-    <p class="muted">{{ next_when }}</p>
+    <p class="muted">{% if next_when != "" %}<time datetime="{{ next_when_iso }}">{{ next_when }}</time>{% else %}Scheduled{% endif %}</p>
     {% else %}
     <p class="muted">No performance scheduled yet.</p>
     {% endif %}
@@ -44,7 +44,7 @@
     {% else %}
     <ul>
       {% for s in recent %}
-      <li><a href="/performances/{{ s.id }}">{{ s.title }}</a> <span class="muted">{{ s.when }}</span></li>
+      <li><a href="/performances/{{ s.id }}">{{ s.title }}</a> <span class="muted">{% if s.when != "" %}<time datetime="{{ s.when_iso }}">{{ s.when }}</time>{% endif %}</span></li>
       {% endfor %}
     </ul>
     {% endif %}

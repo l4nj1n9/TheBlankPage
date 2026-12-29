@@ -15,6 +15,7 @@ struct HomeTemplate {
     next_title: String,
     next_id: String,
     next_when: String,
+    next_when_iso: String,
     recent: Vec<RecentItem>,
     public_works: Vec<PublicWorkItem>,
     csrf_token: String,
@@ -30,6 +31,7 @@ pub struct RecentItem {
     pub id: String,
     pub title: String,
     pub when: String,
+    pub when_iso: String,
 }
 
 pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
@@ -57,6 +59,12 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
 
     let csrf =
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let next_when_iso = next
+        .as_ref()
+        .and_then(|p| p.planned_start_at.clone())
+        .unwrap_or_default();
+    let next_when = crate::datetime::format_display(&next_when_iso, &time_format);
     let template = HomeTemplate {
         title: "The Blank Page",
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
@@ -64,16 +72,19 @@ pub async fn home(State(state): State<AppState>, headers: axum::http::HeaderMap)
         live_log_id: live.as_ref().map(|p| p.log_id.clone()).unwrap_or_default(),
         next_title: next.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
         next_id: next.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
-        next_when: next
-            .as_ref()
-            .and_then(|p| p.planned_start_at.clone())
-            .unwrap_or_default(),
+        next_when,
+        next_when_iso,
         recent: recent
             .into_iter()
-            .map(|p| RecentItem {
-                id: p.id,
-                title: p.title,
-                when: p.actual_ended_at.or(p.planned_start_at).unwrap_or_default(),
+            .map(|p| {
+                let when_iso = p.actual_ended_at.or(p.planned_start_at).unwrap_or_default();
+                let when = crate::datetime::format_display(&when_iso, &time_format);
+                RecentItem {
+                    id: p.id,
+                    title: p.title,
+                    when,
+                    when_iso,
+                }
             })
             .collect(),
         public_works: crate::editorial_store::list_public_works(&state.db)

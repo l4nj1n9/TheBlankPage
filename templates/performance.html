@@ -3,28 +3,29 @@
 <section class="hero">
   <p class="eyebrow">Performance</p>
   <h1>{{ performance_title }}</h1>
-  <p class="muted">Status: {{ status }}{% if start_at != "" %} · Start: {{ start_at }}{% endif %}{% if end_at != "" %} · End: {{ end_at }}{% endif %}</p>
-  {% if status == "scheduled" && start_at != "" %}<p class="notice" id="countdown" data-start-at="{{ start_at }}" aria-live="polite">Starts in: …</p>{% endif %}
+  <p class="muted">
+    Status: <strong id="perf-status">{{ status }}</strong>
+    {% if start_at_display != "" %} · Scheduled: <time datetime="{{ start_at }}">{{ start_at_display }}</time>{% endif %}
+    {% if ended_at_display != "" %} · Ended: {{ ended_at_display }}{% else if end_at_display != "" %} · Expected end: {{ end_at_display }}{% endif %}
+  </p>
+  {% if status == "scheduled" && start_at != "" %}
+  <p class="notice" id="countdown" data-start-at="{{ start_at }}">Starts in: …</p>
+  <p class="sr-only" role="status" id="waiting-status" aria-live="polite"></p>
+  {% endif %}
   {% if description != "" %}<p class="lede">{{ description }}</p>{% endif %}
-{% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
+  {% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
 </section>
 <section class="status-grid">
   {% if status == "active" || status == "completed" %}
   <article class="status-card">
     <h2>{% if status == "active" %}Live{% else %}Replay{% endif %}</h2>
     {% if status == "active" %}
-    <p><a href="/replay?log_id={{ log_id }}">Join live</a></p>
-    <p class="muted">Share: /replay?log_id={{ log_id }}</p>
+    <p><a class="btn-primary" href="/replay?log_id={{ log_id }}">Join live</a></p>
+    <p class="muted">Direct link: <a href="/replay?log_id={{ log_id }}">/replay?log_id={{ log_id }}</a></p>
     {% else %}
-    <p><a href="/replay?log_id={{ log_id }}">Open replay</a></p>
-    <p class="muted">Share: /replay?log_id={{ log_id }}&amp;t_ms=0</p>
+    <p><a class="btn-primary" href="/replay?log_id={{ log_id }}">Open replay</a></p>
     {% endif %}
-  </article>
-  {% endif %}
-  {% if status == "completed" %}
-  <article class="status-card">
-    <h2>Final text</h2>
-    <p><a href="/performances/{{ performance_id }}/text">Read final text</a></p>
+    <p><a href="/performances/{{ performance_id }}/text">{% if status == "active" %}Read current text{% else %}Read final text{% endif %}</a></p>
   </article>
   {% endif %}
   {% if linked_text_id != "" %}
@@ -35,11 +36,13 @@
   {% endif %}
   <article class="status-card">
     <h2>Details</h2>
-    <p class="muted">Target: {{ target }}</p>
+    {% if target != "None" %}<p class="muted">Target: {{ target }}</p>{% endif %}
+    {% if status == "active" || status == "completed" %}
     <p class="muted">Words: {{ word_count }} · Characters: {{ char_count }}</p>
-    <p class="muted">Duration: {{ duration }}</p>
+    {% if duration != "" %}<p class="muted">Duration: {{ duration }}</p>{% endif %}
     <p class="muted">Events: {{ event_count }}</p>
-    <p class="muted">Spectators: {{ spectators }}</p>
+    {% endif %}
+    <p class="muted">Spectator count: {{ spectators }}</p>
   </article>
 </section>
 <script>
@@ -47,17 +50,14 @@
   const el = document.getElementById('countdown');
   if (!el) return;
   const start = Date.parse(el.dataset.startAt || '');
-  if (Number.isNaN(start)) return;
-  function tick() {
+  const statusUrl = '/api/performances/{{ performance_id }}/status';
+  const liveStatus = document.getElementById('waiting-status');
+  let polls = 0;
+  const maxPolls = 180; // ~15 minutes of polling once the scheduled start has passed.
+
+  function tickCountdown() {
     const diff = start - Date.now();
-    if (diff <= 0) {
-      el.textContent = 'Starting soon… refreshing.';
-      if (!el.dataset.refreshing) {
-        el.dataset.refreshing = '1';
-        setTimeout(() => location.reload(), 3000);
-      }
-      return;
-    }
+    if (Number.isNaN(start) || diff <= 0) return false;
     const s = Math.floor(diff / 1000);
     const d = Math.floor(s / 86400);
     const h = Math.floor((s % 86400) / 3600);
@@ -67,9 +67,47 @@
     if (d) parts.push(d + 'd');
     if (d || h) parts.push(h + 'h');
     parts.push(m + 'm');
-    parts.push(String(sec).padStart(2,'0') + 's');
+    parts.push(String(sec).padStart(2, '0') + 's');
     el.textContent = 'Starts in: ' + parts.join(' ');
-    setTimeout(tick, 1000);
+    return true;
+  }
+
+  async function pollStatus() {
+    if (polls++ >= maxPolls) {
+      el.textContent = 'Still scheduled — check back later or refresh this page.';
+      const refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'btn-secondary';
+      refresh.textContent = 'Refresh now';
+      refresh.addEventListener('click', () => location.reload());
+      el.insertAdjacentElement('afterend', refresh);
+      return;
+    }
+    try {
+      const res = await fetch(statusUrl, { cache: 'no-store', credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status && data.status !== 'scheduled') {
+          if (liveStatus) liveStatus.textContent = 'Performance status changed to ' + data.status + '. Reloading…';
+          el.textContent = 'Status: ' + data.status + ' — loading…';
+          setTimeout(() => location.reload(), 800);
+          return;
+        }
+      }
+    } catch (_) {
+      // Transient network error: keep polling at a slower pace.
+    }
+    setTimeout(pollStatus, 5000);
+  }
+
+  function tick() {
+    if (tickCountdown()) {
+      setTimeout(tick, 1000);
+    } else {
+      el.textContent = 'Scheduled start time reached — waiting for the author to start.';
+      if (liveStatus) liveStatus.textContent = 'Scheduled start time reached. Waiting for the performance to begin.';
+      pollStatus();
+    }
   }
   tick();
 })();

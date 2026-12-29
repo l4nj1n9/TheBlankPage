@@ -230,6 +230,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
         )
         .route("/api/performances/{id}", get(performances::performance_api))
         .route(
+            "/api/performances/{id}/status",
+            get(performances::performance_status_api),
+        )
+        .route(
             "/api/performances/{id}/events",
             get(performances::performance_events_api),
         )
@@ -2888,5 +2892,286 @@ mod tests {
         assert!(!ics.contains("PrivateFuture"), "{ics}");
         assert!(!ics.contains("PubPerf"), "{ics}");
         assert!(!ics.contains(&scheduled_priv.id.to_string()), "{ics}");
+    }
+
+    async fn body_text(res: axum::response::Response) -> String {
+        let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    #[tokio::test]
+    async fn performance_pages_allow_author_on_private_and_expose_status_endpoint() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(
+            &state.db,
+            &sqlx::query_scalar::<_, String>("SELECT id FROM author")
+                .fetch_one(&state.db)
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mk = |title: &str, published: bool, start: &str| {
+            let db = state.db.clone();
+            let t = title.to_string();
+            let s = start.to_string();
+            async move {
+                crate::performance_store::create_performance(
+                    &db,
+                    crate::performance::CreatePerformanceInput {
+                        title: t,
+                        description: Some("desc".into()),
+                        planned_start_at: Some(s),
+                        planned_duration_minutes: Some(30),
+                        target_kind: None,
+                        target_value: None,
+                        published: Some(published),
+                        visibility: None,
+                        start_at_time: None,
+                        end_at_scheduled_time: None,
+                        show_spectator_count: None,
+                        scheduled: Some(true),
+                        text_id: None,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let priv_sched = mk("PrivateSched", false, "2027-03-01T10:00:00Z").await;
+        let pub_sched = mk("PublicSched", true, "2027-03-02T10:00:00Z").await;
+        let pub_live = mk("PublicLive", true, "2027-01-02T10:00:00Z").await;
+        crate::performance_store::start_performance(&state.db, &pub_live.id)
+            .await
+            .unwrap();
+
+        // Private page: 404 for anonymous, 200 for author on page, /text and /status.
+        for uri in [
+            format!("/performances/{}", priv_sched.id),
+            format!("/performances/{}/text", priv_sched.id),
+            format!("/api/performances/{}/status", priv_sched.id),
+        ] {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "anon {uri}");
+
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .uri(&uri)
+                        .header("cookie", format!("tbp_author={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "author {uri}");
+            let body = body_text(res).await;
+            if uri.ends_with("/status") {
+                assert!(body.contains("\"status\":\"scheduled\""), "{body}");
+                assert!(body.contains(&priv_sched.log_id), "{body}");
+            }
+        }
+
+        // Public scheduled page: formatted date, countdown without live-region spam, no zero metrics.
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", pub_sched.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(
+            html.contains("<title>PublicSched · The Blank Page</title>"),
+            "{html}"
+        );
+        assert!(html.contains("2027-03-02 10:00 UTC"), "{html}");
+        assert!(html.contains("id=\"countdown\""), "{html}");
+        assert!(!html.contains("Words:"), "{html}");
+        assert!(html.contains("/api/performances/"), "{html}");
+
+        // List page: anonymous has no create/author links; ordering puts live before scheduled.
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/performances")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let html = body_text(res).await;
+        assert!(!html.contains("/performances/new"), "{html}");
+        assert!(!html.contains("/author/performances/"), "{html}");
+        assert!(!html.contains(&priv_sched.id), "{html}");
+        let pos_live = html.find(&pub_live.id).unwrap();
+        let pos_sched = html.find(&pub_sched.id).unwrap();
+        assert!(
+            pos_live < pos_sched,
+            "live should be listed before scheduled"
+        );
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/performances")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let html = body_text(res).await;
+        assert!(html.contains("/performances/new"), "{html}");
+        assert!(html.contains("/author/performances/"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn unpublish_revokes_public_access_even_when_visibility_column_was_public() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Was public".into(),
+                description: None,
+                planned_start_at: Some("2027-04-01T10:00:00Z".into()),
+                planned_duration_minutes: Some(30),
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Public),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(true),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(crate::performance_store::is_public_performance(&perf));
+
+        // Unpublish sets both published=0 and visibility='private'.
+        let unpublished = crate::performance_store::set_published(&state.db, &perf.id, false)
+            .await
+            .unwrap();
+        assert!(!unpublished.published);
+        assert_eq!(unpublished.visibility, "private");
+        assert!(!crate::performance_store::is_public_performance(
+            &unpublished
+        ));
+
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let app = test_router(state.clone());
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/performances/{}", perf.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Publish restores both columns.
+        let republished = crate::performance_store::set_published(&state.db, &perf.id, true)
+            .await
+            .unwrap();
+        assert!(republished.published);
+        assert_eq!(republished.visibility, "public");
+        assert!(crate::performance_store::is_public_performance(
+            &republished
+        ));
+    }
+    #[tokio::test]
+    async fn trashed_performance_logs_and_pages_are_hidden_even_from_author_cookie() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "TrashedPerf".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::trash_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+
+        for uri in [
+            format!("/performances/{}", perf.id),
+            format!("/performances/{}/text", perf.id),
+            format!("/api/performances/{}", perf.id),
+            format!("/api/performances/{}/status", perf.id),
+            format!("/api/performances/{}/events", perf.id),
+            format!("/api/logs/{}/events", perf.log_id),
+        ] {
+            let app = test_router(state.clone());
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .uri(&uri)
+                        .header("cookie", format!("tbp_author={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "trashed author {uri}");
+        }
     }
 }

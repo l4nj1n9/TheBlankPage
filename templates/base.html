@@ -3,10 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{{ title }}</title>
+    <title>{% if title == "The Blank Page" %}{{ title }}{% else %}{{ title }} · The Blank Page{% endif %}</title>
     <link rel="stylesheet" href="/static/app.css" />
+    <link rel="alternate" type="application/rss+xml" title="Performances RSS feed" href="/feed.xml" />
+    <link rel="alternate" type="text/calendar" title="Performances calendar" href="/calendar.ics" />
   </head>
   <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <header class="site-header">
       <div class="wrap">
         <a class="brand" href="/">The Blank Page</a>
@@ -17,11 +20,14 @@
         </nav>
       </div>
     </header>
-    <main class="wrap">
+    <main id="main-content" class="wrap" tabindex="-1">
       {% block content %}{% endblock %}
     </main>
     <footer class="site-footer">
       <div class="wrap">
+        <p>
+          <a href="/feed.xml">RSS feed</a> · <a href="/calendar.ics">Calendar (ICS)</a>
+        </p>
         <p>A web-based writing performance platform.{% if show_repo_link %} <a href="https://github.com/l4nj1n9/TheBlankPage/" target="_blank" rel="noopener">Source code</a>{% endif %}</p>
       </div>
     </footer>

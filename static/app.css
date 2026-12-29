@@ -204,3 +204,49 @@ label.switch input { width:2.2rem; height:1.2rem; appearance:none; -webkit-appea
 label.switch input::after { content:""; position:absolute; top:1px; left:1px; width:.95rem; height:.95rem; background:#fff; border-radius:50%; transition:transform .15s ease; }
 label.switch input:checked { background:#1f4a3a; border-color:#1f4a3a; }
 label.switch input:checked::after { transform:translateX(1rem); }
+
+/* Accessibility & keyboard focus */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 100;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0.5rem 0.9rem;
+  border-radius: 3px;
+  text-decoration: none;
+}
+.skip-link:focus {
+  top: 0.75rem;
+}
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #1f4a3a;
+  outline-offset: 2px;
+}
+.final-text {
+  white-space: pre-wrap;
+  font-family: inherit;
+  line-height: 1.7;
+  background: #fffdf8;
+  border: 1px solid var(--line);
+  padding: 1.25rem;
+}
+.performance-list li {
+  margin-bottom: 0.5rem;
+}
