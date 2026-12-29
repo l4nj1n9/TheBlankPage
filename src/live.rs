@@ -171,24 +171,7 @@ enum ServerMsg {
 /// Reject cross-site WebSocket handshakes (CSWSH) when an `Origin` header is present.
 /// Non-browser clients without `Origin` are allowed.
 fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
-    use axum::http::header;
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
-    let origin_authority = origin
-        .split("://")
-        .nth(1)
-        .unwrap_or_default()
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    if origin_authority.is_empty() {
-        return false;
-    }
-    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
-        return false;
-    };
-    origin_authority.eq_ignore_ascii_case(host)
+    crate::auth::origin_matches_host(headers)
 }
 
 pub async fn ws_handler(

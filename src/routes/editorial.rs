@@ -58,7 +58,9 @@ pub async fn works_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -159,7 +161,9 @@ pub async fn work_page(
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -306,7 +310,9 @@ pub async fn text_page(
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -1042,7 +1048,9 @@ pub async fn trash_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -1406,7 +1414,9 @@ pub async fn author_compare_revisions(
     let mut h = HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (h, html(tpl)).into_response()
 }

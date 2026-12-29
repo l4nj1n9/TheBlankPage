@@ -35,7 +35,9 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -111,12 +113,14 @@ pub async fn login_post(
                 let mut h = HeaderMap::new();
                 h.insert(
                     header::SET_COOKIE,
-                    auth::session_cookie(&token).parse().unwrap(),
+                    auth::session_cookie(&token, state.config.cookie_secure)
+                        .parse()
+                        .unwrap(),
                 );
                 // Rotate CSRF token on authentication.
                 h.append(
                     header::SET_COOKIE,
-                    auth::csrf_cookie(&auth::generate_csrf_token())
+                    auth::csrf_cookie(&auth::generate_csrf_token(), state.config.cookie_secure)
                         .parse()
                         .unwrap(),
                 );
@@ -129,7 +133,9 @@ pub async fn login_post(
             let mut h = HeaderMap::new();
             h.insert(
                 header::SET_COOKIE,
-                auth::csrf_cookie(&csrf).parse().unwrap(),
+                auth::csrf_cookie(&csrf, state.config.cookie_secure)
+                    .parse()
+                    .unwrap(),
             );
             (
                 h,
@@ -160,7 +166,9 @@ pub async fn setup_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -259,7 +267,9 @@ pub async fn setup_post(
         let mut h = HeaderMap::new();
         h.insert(
             header::SET_COOKIE,
-            auth::csrf_cookie(&csrf).parse().unwrap(),
+            auth::csrf_cookie(&csrf, state.config.cookie_secure)
+                .parse()
+                .unwrap(),
         );
         let error = if !tz_ok {
             "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into()
@@ -327,12 +337,14 @@ pub async fn setup_post(
                 let mut h = HeaderMap::new();
                 h.insert(
                     header::SET_COOKIE,
-                    auth::session_cookie(&token).parse().unwrap(),
+                    auth::session_cookie(&token, state.config.cookie_secure)
+                        .parse()
+                        .unwrap(),
                 );
                 // Rotate CSRF token on authentication.
                 h.append(
                     header::SET_COOKIE,
-                    auth::csrf_cookie(&auth::generate_csrf_token())
+                    auth::csrf_cookie(&auth::generate_csrf_token(), state.config.cookie_secure)
                         .parse()
                         .unwrap(),
                 );
@@ -363,11 +375,15 @@ pub async fn logout(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::clear_session_cookie().parse().unwrap(),
+        auth::clear_session_cookie(state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     h.append(
         header::SET_COOKIE,
-        auth::clear_csrf_cookie().parse().unwrap(),
+        auth::clear_csrf_cookie(state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (h, Redirect::to("/login")).into_response()
 }
@@ -409,7 +425,9 @@ pub async fn forgot_password_page(State(state): State<AppState>, headers: Header
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     (
@@ -472,7 +490,9 @@ pub async fn forgot_password_post(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let msg = "If the account exists and SMTP is configured, a reset link was sent.".to_string();
     // lookup author
@@ -550,7 +570,9 @@ pub async fn reset_password_page(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     (
@@ -620,7 +642,9 @@ pub async fn reset_password_post(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        auth::csrf_cookie(&csrf).parse().unwrap(),
+        auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
     if form.password.len() < 8 || form.password.len() > 1024 {
@@ -748,7 +772,9 @@ pub async fn reset_password_post(
     // Clear any stale session cookie on the client as well.
     h.append(
         header::SET_COOKIE,
-        auth::clear_session_cookie().parse().unwrap(),
+        auth::clear_session_cookie(state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (h, Redirect::to("/login")).into_response()
 }

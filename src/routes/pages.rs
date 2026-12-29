@@ -110,7 +110,9 @@ pub async fn home(
             let mut h = axum::http::HeaderMap::new();
             h.insert(
                 axum::http::header::SET_COOKIE,
-                crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+                crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+                    .parse()
+                    .unwrap(),
             );
             (h, Html(html)).into_response()
         }

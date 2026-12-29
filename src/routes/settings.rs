@@ -179,7 +179,9 @@ pub async fn page(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let s = match load_settings(&state.db).await {
         Ok(s) => s,
@@ -352,12 +354,16 @@ pub async fn save(
                     if let Ok(token) = crate::auth::create_session(&state.db, &author_id).await {
                         h.append(
                             header::SET_COOKIE,
-                            crate::auth::session_cookie(&token).parse().unwrap(),
+                            crate::auth::session_cookie(&token, state.config.cookie_secure)
+                                .parse()
+                                .unwrap(),
                         );
                     }
                     h.append(
                         header::SET_COOKIE,
-                        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+                        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+                            .parse()
+                            .unwrap(),
                     );
                     return (h, Redirect::to("/author/settings?saved=1")).into_response();
                 }
@@ -400,7 +406,9 @@ pub async fn test_smtp(
     let mut h = HeaderMap::new();
     h.insert(
         header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     let s = load_settings(&state.db)
         .await

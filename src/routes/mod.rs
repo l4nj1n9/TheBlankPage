@@ -76,6 +76,45 @@ async fn security_headers(req: Request, next: Next) -> Response {
     res
 }
 
+/// Rotate session tokens periodically without extending their absolute expiry, and
+/// refresh the cookie on the response. Never overrides a `tbp_author` Set-Cookie that
+/// the handler itself emitted (login, logout, password change/reset).
+async fn session_rotation(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path().starts_with("/static/") {
+        return next.run(req).await;
+    }
+    let cookie_token = crate::auth::cookie_value(req.headers());
+    let rotated = match cookie_token.as_deref() {
+        Some(t) => crate::auth::rotate_session_if_due(&state.db, t)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let mut res = next.run(req).await;
+    if let Some(new_token) = rotated {
+        let handler_set_session_cookie = res
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| v.trim_start().starts_with("tbp_author="));
+        if !handler_set_session_cookie {
+            if let Ok(val) =
+                crate::auth::session_cookie(&new_token, state.config.cookie_secure).parse()
+            {
+                res.headers_mut()
+                    .append(axum::http::header::SET_COOKIE, val);
+            }
+        }
+    }
+    res
+}
+
 pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::home))
@@ -279,6 +318,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(performances::log_snapshot_api),
         )
         .nest_service("/static", ServeDir::new(&config.static_dir))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            session_rotation,
+        ))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -4316,5 +4359,261 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "trashed author {uri}");
         }
+    }
+
+    fn extract_cookie_value(set_cookies: &[String], name: &str) -> Option<String> {
+        for line in set_cookies {
+            let first = line.split(';').next().unwrap_or("");
+            if let Some((k, v)) = first.trim().split_once('=') {
+                if k.trim() == name && !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn set_cookie_lines(res: &axum::response::Response) -> Vec<String> {
+        res.headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn session_rotation_middleware_refreshes_cookie_and_preserves_login_logout() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let old_token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let backdated = (time::OffsetDateTime::now_utc() - time::Duration::hours(25))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        sqlx::query("UPDATE author_sessions SET rotated_at=?1 WHERE token=?2")
+            .bind(&backdated)
+            .bind(&old_token)
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        // 1. Due session is rotated by middleware and browser receives the new cookie.
+        let app = test_router(state.clone());
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .header("cookie", format!("tbp_author={old_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let cookies = set_cookie_lines(&res);
+        let new_token = extract_cookie_value(&cookies, "tbp_author").expect("rotated cookie set");
+        assert_ne!(new_token, old_token);
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.contains("HttpOnly") && c.contains("SameSite=Lax"))
+        );
+
+        // 2. New cookie does not re-rotate on the very next request.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .header("cookie", format!("tbp_author={new_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(extract_cookie_value(&set_cookie_lines(&res), "tbp_author").is_none());
+
+        // 3. Grace period: old token still authenticates in-flight requests without re-rotating.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .header("cookie", format!("tbp_author={old_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(extract_cookie_value(&set_cookie_lines(&res), "tbp_author").is_none());
+
+        // 4. Cross-origin POST with otherwise valid CSRF double-submit is rejected.
+        let csrf = crate::auth::generate_csrf_token();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/works")
+                    .header("host", "example.com")
+                    .header("origin", "https://evil.example.com")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={new_token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&title=Evil&description="
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let works_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(works_count, 0);
+
+        // 5. Same-origin login (Origin present and matching Host) rotates session via login
+        // handler, and the middleware never overwrites the login session cookie.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/login")
+                    .header("host", "localhost")
+                    .header("origin", "http://localhost")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "username=alice&password=secret-pass&csrf_token={csrf}"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let login_token = extract_cookie_value(&set_cookie_lines(&res), "tbp_author")
+            .expect("login sets session cookie");
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM author_sessions WHERE token=?1")
+            .bind(&login_token)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(exists, 1, "cookie token must be the live DB session");
+
+        // 6. Logout with a session whose rotation is due still clears the cookie and
+        // deletes the session row (middleware never re-sets it after logout).
+        sqlx::query("UPDATE author_sessions SET rotated_at=?1 WHERE token=?2")
+            .bind(&backdated)
+            .bind(&login_token)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/logout")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header(
+                        "cookie",
+                        format!("tbp_author={login_token}; tbp_csrf={csrf}"),
+                    )
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(extract_cookie_value(&set_cookie_lines(&res), "tbp_author").is_none());
+        let logout_clears = set_cookie_lines(&res)
+            .iter()
+            .any(|c| c.starts_with("tbp_author=") && c.contains("Max-Age=0"));
+        assert!(logout_clears);
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM author_sessions WHERE token=?1")
+                .bind(&login_token)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
+    async fn cookie_secure_config_controls_secure_attribute_not_env_var() {
+        let mut state = test_state().await;
+        state.config.cookie_secure = true;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let backdated = (time::OffsetDateTime::now_utc() - time::Duration::hours(25))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        sqlx::query("UPDATE author_sessions SET rotated_at=?1 WHERE token=?2")
+            .bind(&backdated)
+            .bind(&token)
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        // Public home sets the CSRF cookie using state.config.cookie_secure.
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let csrf_lines = set_cookie_lines(&res);
+        assert!(
+            csrf_lines
+                .iter()
+                .any(|c| c.starts_with("tbp_csrf=") && c.ends_with("; Secure")),
+            "csrf cookie must carry Secure from config: {csrf_lines:?}"
+        );
+
+        // Rotated session cookie also carries Secure.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_cookies = set_cookie_lines(&res);
+        assert!(
+            session_cookies
+                .iter()
+                .any(|c| c.starts_with("tbp_author=") && c.ends_with("; Secure")),
+            "rotated session cookie must carry Secure: {session_cookies:?}"
+        );
     }
 }

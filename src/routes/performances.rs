@@ -53,7 +53,9 @@ pub async fn new_performance_page(
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -322,7 +324,7 @@ pub async fn author_performance_page(
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&tpl.csrf_token.clone())
+        crate::auth::csrf_cookie(&tpl.csrf_token, state.config.cookie_secure)
             .parse()
             .unwrap(),
     );
@@ -1041,9 +1043,10 @@ pub async fn performance_page(
         Ok(html) => {
             let mut h = axum::http::HeaderMap::new();
             if set_csrf_cookie {
-                if let Ok(val) =
-                    axum::http::HeaderValue::from_str(&crate::auth::csrf_cookie(&csrf_token))
-                {
+                if let Ok(val) = axum::http::HeaderValue::from_str(&crate::auth::csrf_cookie(
+                    &csrf_token,
+                    state.config.cookie_secure,
+                )) {
                     h.insert(axum::http::header::SET_COOKIE, val);
                 }
             }
@@ -1177,7 +1180,9 @@ pub async fn author_upcoming_performances_page(
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
@@ -1229,7 +1234,9 @@ pub async fn author_past_performances_page(
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
     );
     (
         h,
