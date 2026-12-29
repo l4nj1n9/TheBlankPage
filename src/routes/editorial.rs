@@ -3,7 +3,7 @@ use crate::editorial_store;
 use crate::live::AppState;
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -239,6 +239,7 @@ struct RevisionItem {
     is_current: bool,
     content_len: i64,
     performance_id: String,
+    compare_url: String,
 }
 struct WorkOption {
     id: String,
@@ -278,13 +279,18 @@ pub async fn text_page(
     let items = revisions
         .into_iter()
         .map(|r| RevisionItem {
-            id: r.id,
+            id: r.id.clone(),
             created_at: r.created_at,
             source: r.source.to_string(),
             visibility: r.visibility.to_string(),
             is_current: r.is_current,
             content_len: r.content_len,
             performance_id: r.performance_id.unwrap_or_default(),
+            compare_url: if r.is_current {
+                String::new()
+            } else {
+                format!("/author/texts/{}/compare?from={}", text.id, r.id)
+            },
         })
         .collect();
     let works = editorial_store::list_works(&state.db, false)
@@ -727,6 +733,7 @@ pub async fn public_work_page(State(state): State<AppState>, Path(id): Path<Stri
 struct PublicTextTemplate {
     title: String,
     text_title: String,
+    compare_url: String,
     work_id: String,
     work_title: String,
     content: String,
@@ -776,6 +783,11 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
         Ok(v) => v,
         Err(e) => return ise(e),
     };
+    let compare_url = if revisions.len() >= 2 {
+        format!("/texts/{}/revisions/compare", text.id)
+    } else {
+        String::new()
+    };
     let time_format = crate::datetime::load_time_format(&state.db).await;
     let items = revisions
         .into_iter()
@@ -824,6 +836,7 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
     html(PublicTextTemplate {
         title: text.title.clone(),
         text_title: text.title,
+        compare_url,
         work_id: work.id,
         work_title: work.title,
         content,
@@ -850,6 +863,7 @@ struct PublicRevisionTemplate {
     content: String,
     performance_id: String,
     performance_title: String,
+    compare_url: String,
     show_repo_link: bool,
 }
 
@@ -885,6 +899,14 @@ pub async fn public_revision_page(
         (String::new(), String::new())
     };
 
+    let compare_url =
+        match editorial_store::list_public_revisions_for_text(&state.db, &text.id).await {
+            Ok(list) if list.len() >= 2 && list.iter().any(|r| r.id == rev.id) => {
+                format!("/texts/{}/revisions/compare?from={}", text.id, rev.id)
+            }
+            Ok(_) => String::new(),
+            Err(e) => return ise(e),
+        };
     let time_format = crate::datetime::load_time_format(&state.db).await;
     let created_at_display = crate::datetime::format_display(&rev.created_at, &time_format);
     html(PublicRevisionTemplate {
@@ -899,6 +921,7 @@ pub async fn public_revision_page(
         content: rev.content_text,
         performance_id,
         performance_title,
+        compare_url,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     })
 }
@@ -1141,4 +1164,309 @@ pub async fn copy_revision_as_current_route(
         Ok(rev) => Redirect::to(&format!("/author/texts/{}", rev.text_id)).into_response(),
         Err(e) => bad(e),
     }
+}
+
+#[derive(Deserialize)]
+pub struct CompareQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+struct CompareOption {
+    id: String,
+    label: String,
+}
+
+#[derive(Template)]
+#[template(path = "compare_revisions.html")]
+struct CompareRevisionsTemplate {
+    title: String,
+    is_author: bool,
+    text_title: String,
+    work_id: String,
+    work_title: String,
+    back_url: String,
+    base_url: String,
+    can_compare: bool,
+    options: Vec<CompareOption>,
+    from_id: String,
+    to_id: String,
+    from_label: String,
+    to_label: String,
+    from_chars: usize,
+    to_chars: usize,
+    identical: bool,
+    added_lines: usize,
+    removed_lines: usize,
+    added_words: usize,
+    removed_words: usize,
+    rows: Vec<crate::diff::CompareRow>,
+    csrf_token: String,
+    show_repo_link: bool,
+}
+
+fn clean_param(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Build a revision comparison page from an already-authorized, already-filtered
+/// list of revisions belonging to a single text (`revisions` is newest-first).
+/// Explicit `from`/`to` query values that are not members of `revisions` yield
+/// `Err(())` (rendered as 404) so callers can never read a revision of another
+/// text, a trashed revision, or (for public callers) a private revision.
+#[allow(clippy::too_many_arguments)]
+fn build_compare_template(
+    text_id: &str,
+    text_title: &str,
+    work_id: &str,
+    work_title: &str,
+    revisions: &[crate::editorial::Revision],
+    default_to_id: Option<&str>,
+    query: CompareQuery,
+    is_author: bool,
+    csrf_token: String,
+    show_repo_link: bool,
+    time_format: &str,
+) -> Result<CompareRevisionsTemplate, ()> {
+    let (back_url, base_url) = if is_author {
+        (
+            format!("/author/texts/{text_id}"),
+            format!("/author/texts/{text_id}/compare"),
+        )
+    } else {
+        (
+            format!("/texts/{text_id}"),
+            format!("/texts/{text_id}/revisions/compare"),
+        )
+    };
+
+    let label_for = |r: &crate::editorial::Revision| -> String {
+        let formatted = crate::datetime::format_display(&r.created_at, time_format);
+        let when = if formatted.is_empty() {
+            r.created_at.clone()
+        } else {
+            formatted
+        };
+        let mut s = format!("{when} · {}", r.source);
+        if r.is_current {
+            s.push_str(" (current)");
+        }
+        if is_author {
+            s.push_str(&format!(" · {}", r.visibility));
+        }
+        s
+    };
+
+    let options: Vec<CompareOption> = revisions
+        .iter()
+        .map(|r| CompareOption {
+            id: r.id.clone(),
+            label: label_for(r),
+        })
+        .collect();
+
+    // Validate any explicitly supplied revision IDs against the authorized list
+    // even when fewer than two revisions exist, so stale/trashed/foreign IDs
+    // consistently yield 404 rather than a silent fallback page.
+    if let Some(q_from) = clean_param(query.from.clone()) {
+        if !revisions.iter().any(|r| r.id == q_from) {
+            return Err(());
+        }
+    }
+    if let Some(q_to) = clean_param(query.to.clone()) {
+        if !revisions.iter().any(|r| r.id == q_to) {
+            return Err(());
+        }
+    }
+
+    let can_compare = revisions.len() >= 2;
+    let mut from_id = String::new();
+    let mut to_id = String::new();
+    let mut from_label = String::new();
+    let mut to_label = String::new();
+    let (mut from_chars, mut to_chars) = (0usize, 0usize);
+    let (mut identical, mut added_lines, mut removed_lines, mut added_words, mut removed_words) =
+        (true, 0usize, 0usize, 0usize, 0usize);
+    let mut rows = Vec::new();
+
+    if can_compare {
+        let to_rev = if let Some(q_to) = clean_param(query.to) {
+            revisions.iter().find(|r| r.id == q_to).ok_or(())?
+        } else {
+            default_to_id
+                .and_then(|did| revisions.iter().find(|r| r.id == did))
+                .unwrap_or(&revisions[0])
+        };
+        let to_idx = revisions
+            .iter()
+            .position(|r| r.id == to_rev.id)
+            .unwrap_or(0);
+
+        let from_rev = if let Some(q_from) = clean_param(query.from) {
+            revisions.iter().find(|r| r.id == q_from).ok_or(())?
+        } else {
+            // Prefer the revision immediately older than `to`; if `to` is already
+            // the oldest one, compare it against the next newer revision.
+            if let Some(older) = revisions.get(to_idx + 1) {
+                older
+            } else if to_idx > 0 {
+                &revisions[to_idx - 1]
+            } else {
+                &revisions[0]
+            }
+        };
+
+        from_id = from_rev.id.clone();
+        to_id = to_rev.id.clone();
+        from_label = label_for(from_rev);
+        to_label = label_for(to_rev);
+        from_chars = from_rev.content_text.chars().count();
+        to_chars = to_rev.content_text.chars().count();
+
+        let cmp = crate::diff::compare_texts(&from_rev.content_text, &to_rev.content_text, 3);
+        identical = !cmp.changed;
+        added_lines = cmp.added_lines;
+        removed_lines = cmp.removed_lines;
+        added_words = cmp.added_words;
+        removed_words = cmp.removed_words;
+        rows = cmp.rows;
+    }
+
+    Ok(CompareRevisionsTemplate {
+        title: format!("Compare revisions — {text_title}"),
+        is_author,
+        text_title: text_title.to_string(),
+        work_id: work_id.to_string(),
+        work_title: work_title.to_string(),
+        back_url,
+        base_url,
+        can_compare,
+        options,
+        from_id,
+        to_id,
+        from_label,
+        to_label,
+        from_chars,
+        to_chars,
+        identical,
+        added_lines,
+        removed_lines,
+        added_words,
+        removed_words,
+        rows,
+        csrf_token,
+        show_repo_link,
+    })
+}
+
+pub async fn author_compare_revisions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<CompareQuery>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let text = match editorial_store::get_text(&state.db, &id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return not_found(),
+        Err(e) => return ise(e),
+    };
+    let revisions = match editorial_store::list_revisions_for_text(&state.db, &id, false).await {
+        Ok(v) => v,
+        Err(e) => return ise(e),
+    };
+    let work_title = editorial_store::get_work(&state.db, &text.work_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|w| w.title)
+        .unwrap_or_default();
+    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let default_to = text.current_revision_id.as_deref();
+    let tpl = match build_compare_template(
+        &text.id,
+        &text.title,
+        &text.work_id,
+        &work_title,
+        &revisions,
+        default_to,
+        query,
+        true,
+        csrf.clone(),
+        crate::routes::settings::show_repo_link(&state.db).await,
+        &time_format,
+    ) {
+        Ok(t) => t,
+        Err(()) => return not_found(),
+    };
+    let mut h = HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf).parse().unwrap(),
+    );
+    (h, html(tpl)).into_response()
+}
+
+pub async fn public_compare_revisions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<CompareQuery>,
+) -> Response {
+    // Fetch public text first: checks text/work visibility and trash state.
+    let Some((text, current_rev)) =
+        (match editorial_store::get_public_text_with_current_revision(&state.db, &id).await {
+            Ok(v) => v,
+            Err(e) => return ise(e),
+        })
+    else {
+        return not_found();
+    };
+    if matches!(
+        editorial_store::effective_text_visibility(&state.db, &text.id).await,
+        Ok(Visibility::Private) | Err(_)
+    ) {
+        return not_found();
+    }
+    // Only revisions with public effective visibility are candidates. Explicit
+    // IDs outside this list are rejected with 404 and never fetched by ID.
+    let revisions = match editorial_store::list_public_revisions_for_text(&state.db, &text.id).await
+    {
+        Ok(v) => v,
+        Err(e) => return ise(e),
+    };
+    if revisions.len() < 2 {
+        return not_found();
+    }
+    let work_title = editorial_store::get_work(&state.db, &text.work_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|w| w.title)
+        .unwrap_or_default();
+    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let default_to = current_rev
+        .as_ref()
+        .map(|r| r.id.as_str())
+        .filter(|cid| revisions.iter().any(|r| r.id == *cid));
+    let tpl = match build_compare_template(
+        &text.id,
+        &text.title,
+        &text.work_id,
+        &work_title,
+        &revisions,
+        default_to,
+        query,
+        false,
+        String::new(),
+        crate::routes::settings::show_repo_link(&state.db).await,
+        &time_format,
+    ) {
+        Ok(t) => t,
+        Err(()) => return not_found(),
+    };
+    html(tpl)
 }

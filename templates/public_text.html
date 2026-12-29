@@ -16,6 +16,7 @@
 </section>
 <section class="form-card">
   <h2>Public revision history</h2>
+  {% if compare_url != "" %}<p><a href="{{ compare_url }}">Compare public revisions</a></p>{% endif %}
   {% if revisions.is_empty() %}
   <p class="muted">No public revisions available.</p>
   {% else %}

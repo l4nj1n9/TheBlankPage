@@ -137,6 +137,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(editorial::purge_work_route),
         )
         .route("/author/texts/{id}", get(editorial::text_page))
+        .route(
+            "/author/texts/{id}/compare",
+            get(editorial::author_compare_revisions),
+        )
         .route("/author/texts/{id}/update", post(editorial::update_text))
         .route(
             "/author/texts/{id}/revisions",
@@ -184,6 +188,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
         .route("/author/trash/empty", post(editorial::empty_trash))
         .route("/works/{id}", get(editorial::public_work_page))
         .route("/texts/{id}", get(editorial::public_text_page))
+        .route(
+            "/texts/{id}/revisions/compare",
+            get(editorial::public_compare_revisions),
+        )
         .route(
             "/texts/{id}/revisions/{revision_id}",
             get(editorial::public_revision_page),
@@ -3034,6 +3042,378 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn author_revision_comparison_requires_auth_renders_diff_and_checks_scope() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Diff Text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let r1 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "the quick brown fox\nline two\n",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Private),
+        )
+        .await
+        .unwrap();
+        let r2 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "the quick <script>alert(1)</script> fox\nline two\nnew line\n",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Private),
+        )
+        .await
+        .unwrap();
+
+        let (_w2, other_text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Other Text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let other_rev = crate::editorial_store::create_revision(
+            &state.db,
+            &other_text.id,
+            "unrelated",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+
+        // Unauthenticated GET redirects to login.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/author/texts/{}/compare?from={}&to={}",
+                        text.id, r1.id, r2.id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        // Author diff renders additions/deletions and escapes HTML content.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/author/texts/{}/compare?from={}&to={}",
+                        text.id, r1.id, r2.id
+                    ))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .unwrap(),
+            "no-store"
+        );
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("diff-table"), "{html}");
+        assert!(html.contains("seg-del\">brown</span>"), "{html}");
+        assert!(html.contains("Compare “From”") || html.contains("Restore “From” as new current"));
+        assert!(!html.contains("<script>alert(1)"), "XSS escaped: {html}");
+        assert!(
+            html.contains("&#60;script&#62;") || html.contains("&lt;script&gt;"),
+            "escaped script tag present: {html}"
+        );
+
+        // Default (no query params) compares previous revision to current.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/author/texts/{}/compare", text.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Revision from another text is rejected with 404.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/author/texts/{}/compare?from={}&to={}",
+                        text.id, other_rev.id, r2.id
+                    ))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Trashed revision is not selectable either.
+        crate::editorial_store::trash_revision(&state.db, &r1.id)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/author/texts/{}/compare?from={}&to={}",
+                        text.id, r1.id, r2.id
+                    ))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Text detail page links to comparison.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/author/texts/{}", text.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains(&format!("/author/texts/{}/compare", text.id))
+        );
+    }
+
+    #[tokio::test]
+    async fn public_revision_comparison_never_leaks_private_revisions() {
+        let state = test_state().await;
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Public Diff",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let r1 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "first public version\n",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Public),
+        )
+        .await
+        .unwrap();
+        let r2 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "TOP_SECRET_PRIVATE_DRAFT_CONTENT\n",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Private),
+        )
+        .await
+        .unwrap();
+        let r3 = crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "third public version\n",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Public),
+        )
+        .await
+        .unwrap();
+        // Make the PRIVATE revision r2 itself current (spec §6.4 scenario),
+        // without creating a new public copy.
+        sqlx::query("UPDATE revisions SET is_current=0 WHERE text_id=?1")
+            .bind(&text.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
+            .bind(&r2.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE texts SET current_revision_id=?1 WHERE id=?2")
+            .bind(&r2.id)
+            .bind(&text.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+
+        // Default public comparison compares newest public to previous public; no private leak.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/compare", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(!html.contains("TOP_SECRET_PRIVATE_DRAFT_CONTENT"), "{html}");
+        assert!(
+            !html.contains(&r2.id),
+            "private revision id not in selector: {html}"
+        );
+        assert!(
+            html.contains(">first</span>") && html.contains(">third</span>"),
+            "{html}"
+        );
+
+        // Explicit public pair works.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/texts/{}/revisions/compare?from={}&to={}",
+                        text.id, r1.id, r3.id
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("seg-del\">first</span>") || html.contains("seg-ins\">third</span>"));
+        assert!(!html.contains("TOP_SECRET_PRIVATE_DRAFT_CONTENT"));
+
+        // Explicit private revision ID returns 404 and never reveals content.
+        for uri in [
+            format!(
+                "/texts/{}/revisions/compare?from={}&to={}",
+                text.id, r2.id, r3.id
+            ),
+            format!(
+                "/texts/{}/revisions/compare?from={}&to={}",
+                text.id, r1.id, r2.id
+            ),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("TOP_SECRET_PRIVATE_DRAFT_CONTENT"));
+        }
+
+        // Public pages link to comparison.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("Compare public revisions"));
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/{}", text.id, r1.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("Compare with latest public revision"));
+
+        // Making the work private hides the comparison entirely.
+        crate::editorial_store::set_work_visibility(
+            &state.db,
+            &work.id,
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/texts/{}/revisions/compare", text.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

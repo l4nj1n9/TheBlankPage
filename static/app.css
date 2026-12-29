@@ -250,3 +250,100 @@ textarea:focus-visible {
 .performance-list li {
   margin-bottom: 0.5rem;
 }
+
+.compare-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-end;
+}
+.compare-picker .field {
+  flex: 1 1 18rem;
+  margin-bottom: 0;
+}
+.compare-picker select {
+  width: 100%;
+}
+.diff-stats {
+  font-weight: 600;
+}
+.diff-legend .seg-del,
+.diff-legend .seg-ins,
+.diff-stats .seg-del,
+.diff-stats .seg-ins {
+  display: inline-block;
+  padding: 0 0.4rem;
+  margin-right: 0.25rem;
+}
+.diff-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fffdf8;
+}
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+.diff-table th {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  background: #efe9dc;
+  border-bottom: 1px solid var(--line);
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  font-size: 0.9rem;
+}
+.diff-ln {
+  width: 3.2rem;
+  min-width: 3.2rem;
+  text-align: right;
+  padding: 0 0.5rem;
+  color: var(--muted);
+  background: #f3eee3;
+  border-right: 1px solid var(--line);
+  user-select: none;
+  vertical-align: top;
+  font-size: 0.78rem;
+}
+.diff-cell {
+  width: 47%;
+  padding: 0 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.bg-del {
+  background: #fbeae5;
+}
+.bg-ins {
+  background: #e7f4ea;
+}
+.bg-empty {
+  background: #f5f1e8;
+}
+.seg-del {
+  background: #f5c2b8;
+  color: #5c1410;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  border-radius: 2px;
+}
+.seg-ins {
+  background: #b7e4c7;
+  color: #0f3d22;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+}
+.diff-gap td {
+  text-align: center;
+  padding: 0.35rem;
+  color: var(--muted);
+  background: #efe9dc;
+  font-size: 0.8rem;
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
+}

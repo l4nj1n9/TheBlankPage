@@ -12,6 +12,7 @@
 </section>
 <section class="form-card">
   <h2>Revision content</h2>
+  {% if compare_url != "" %}<p><a href="{{ compare_url }}">Compare with latest public revision</a></p>{% endif %}
   <pre style="white-space:pre-wrap; font-family:inherit;">{{ content }}</pre>
 </section>
 {% endblock %}

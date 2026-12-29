@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block content %}
+{% if is_author %}{% include "author_nav.html" %}{% endif %}
+<section class="hero">
+  <p class="eyebrow">{% if is_author %}Revision comparison{% else %}Compare public revisions{% endif %}</p>
+  <h1>{{ text_title }}</h1>
+  <p class="muted">
+    <a href="{{ back_url }}">Back to text</a> ·
+    <a href="/works/{{ work_id }}">Work: {{ work_title }}</a>
+    {% if !is_author %} · Public revisions only{% endif %}
+  </p>
+</section>
+
+<section class="form-card">
+  <h2>Choose revisions</h2>
+  {% if !can_compare %}
+  <p class="muted">At least two revisions are needed for a comparison.{% if is_author %} Create another revision on the text page first.{% endif %}</p>
+  {% else %}
+  <form method="get" action="{{ base_url }}" class="compare-picker">
+    <div class="field">
+      <label for="from">From</label>
+      <select id="from" name="from">{% for opt in options %}<option value="{{ opt.id }}" {% if opt.id == from_id %}selected{% endif %}>{{ opt.label }}</option>{% endfor %}</select>
+    </div>
+    <div class="field">
+      <label for="to">To</label>
+      <select id="to" name="to">{% for opt in options %}<option value="{{ opt.id }}" {% if opt.id == to_id %}selected{% endif %}>{{ opt.label }}</option>{% endfor %}</select>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn-primary">Compare</button>
+      <a class="btn-secondary" href="{{ base_url }}?from={{ to_id }}&amp;to={{ from_id }}">Swap sides</a>
+    </div>
+  </form>
+  {% endif %}
+</section>
+
+{% if can_compare %}
+<section class="form-card">
+  <h2>Changes</h2>
+  <p class="muted"><strong>From:</strong> {{ from_label }} ({{ from_chars }} chars)<br /><strong>To:</strong> {{ to_label }} ({{ to_chars }} chars)</p>
+  {% if identical %}
+  <p>These two revisions have identical content.</p>
+  {% else %}
+  <p class="diff-stats">Words: <span class="seg-ins">+{{ added_words }}</span> <span class="seg-del">−{{ removed_words }}</span> · Lines: <span class="seg-ins">+{{ added_lines }}</span> <span class="seg-del">−{{ removed_lines }}</span></p>
+  <p class="diff-legend muted" aria-label="Diff legend"><span class="seg-del">Removed text</span> <span class="seg-ins">Added text</span></p>
+  <div class="diff-wrap">
+    <table class="diff-table">
+      <thead><tr><th colspan="2" scope="colgroup">From</th><th colspan="2" scope="colgroup">To</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+      {% if row.kind == "gap" %}
+      <tr class="diff-gap"><td colspan="4">{{ row.gap_label }}</td></tr>
+      {% else if row.kind == "del" %}
+      <tr><td class="diff-ln">{{ row.old_no }}</td><td class="diff-cell bg-del">{% for seg in row.old_segs %}<span class="seg-del">{{ seg.text }}</span>{% endfor %}</td><td class="diff-ln"></td><td class="diff-cell bg-empty"></td></tr>
+      {% else if row.kind == "ins" %}
+      <tr><td class="diff-ln"></td><td class="diff-cell bg-empty"></td><td class="diff-ln">{{ row.new_no }}</td><td class="diff-cell bg-ins">{% for seg in row.new_segs %}<span class="seg-ins">{{ seg.text }}</span>{% endfor %}</td></tr>
+      {% else if row.kind == "change" %}
+      <tr><td class="diff-ln">{{ row.old_no }}</td><td class="diff-cell">{% for seg in row.old_segs %}{% if seg.kind == "del" %}<span class="seg-del">{{ seg.text }}</span>{% else %}{{ seg.text }}{% endif %}{% endfor %}</td><td class="diff-ln">{{ row.new_no }}</td><td class="diff-cell">{% for seg in row.new_segs %}{% if seg.kind == "ins" %}<span class="seg-ins">{{ seg.text }}</span>{% else %}{{ seg.text }}{% endif %}{% endfor %}</td></tr>
+      {% else %}
+      <tr><td class="diff-ln">{{ row.old_no }}</td><td class="diff-cell">{% for seg in row.old_segs %}{{ seg.text }}{% endfor %}</td><td class="diff-ln">{{ row.new_no }}</td><td class="diff-cell">{% for seg in row.new_segs %}{{ seg.text }}{% endfor %}</td></tr>
+      {% endif %}
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if is_author && can_compare %}
+<section class="form-card">
+  <h2>Use the “From” content</h2>
+  <p class="muted">Restoring an earlier revision creates a new current revision with its content and never erases later revisions.</p>
+  <form method="post" action="/author/revisions/{{ from_id }}/copy-as-current" class="confirm-form" data-confirm="Create a new current revision with the From content? Existing revisions stay in history.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Restore “From” as new current</button>
+  </form>
+</section>
+<script>
+(() => {
+  document.querySelectorAll('form.confirm-form[data-confirm]').forEach((f) => {
+    f.addEventListener('submit', (e) => {
+      if (!window.confirm(f.dataset.confirm || 'Are you sure?')) e.preventDefault();
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

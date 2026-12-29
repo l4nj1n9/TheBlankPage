@@ -3,6 +3,7 @@ pub mod base_url;
 pub mod config;
 pub mod datetime;
 pub mod db;
+pub mod diff;
 pub mod editorial;
 pub mod editorial_store;
 pub mod events;

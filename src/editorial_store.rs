@@ -228,9 +228,9 @@ pub async fn list_revisions_for_text(
     include_deleted: bool,
 ) -> Result<Vec<Revision>, EditorialError> {
     let sql = if include_deleted {
-        "SELECT * FROM revisions WHERE text_id=?1 ORDER BY created_at DESC"
+        "SELECT * FROM revisions WHERE text_id=?1 ORDER BY julianday(created_at) DESC, rowid DESC"
     } else {
-        "SELECT * FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY created_at DESC"
+        "SELECT * FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY julianday(created_at) DESC, rowid DESC"
     };
     let rows = sqlx::query(sql).bind(text_id).fetch_all(pool).await?;
     rows.into_iter().map(row_to_revision).collect()
@@ -1055,6 +1055,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revision_ordering_uses_chronological_time_and_insertion_tiebreak() {
+        let pool = test_pool().await;
+        let (_work, text) = create_text_with_auto_work(&pool, None, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &text.id, "v1", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r2 = create_revision(&pool, &text.id, "v2", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r3 = create_revision(&pool, &text.id, "v3", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+
+        // Whole-second format "10:00:00Z" sorts lexicographically AFTER ".5Z"
+        // because 'Z' > '.', despite being chronologically earlier.
+        for (id, ts) in [
+            (&r1.id, "2026-12-29T10:00:00Z"),
+            (&r2.id, "2026-12-29T10:00:00.5Z"),
+            (&r3.id, "2026-12-29T10:00:00.5Z"),
+        ] {
+            sqlx::query("UPDATE revisions SET created_at=?1 WHERE id=?2")
+                .bind(ts)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE revisions SET is_current=0 WHERE text_id=?1")
+            .bind(&text.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
+            .bind(&r2.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE texts SET current_revision_id=?1 WHERE id=?2")
+            .bind(&r2.id)
+            .bind(&text.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let list = list_revisions_for_text(&pool, &text.id, false)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![r3.id.as_str(), r2.id.as_str(), r1.id.as_str()],
+            "newest chronological first; ties broken by insertion order (rowid DESC)"
+        );
+
+        // Trashing current r2 must promote r3 (not r1 which string-sort would prefer).
+        trash_revision(&pool, &r2.id).await.unwrap();
+        let t = get_text(&pool, &text.id).await.unwrap().unwrap();
+        assert_eq!(t.current_revision_id.as_deref(), Some(r3.id.as_str()));
+    }
+
+    #[tokio::test]
     async fn purge_trashed_text_removes_trashed_performances_but_preserves_surviving_revisions() {
         use crate::performance_store::{get_performance, trash_performance};
         let pool = test_pool().await;
@@ -1358,7 +1421,7 @@ pub async fn trash_revision(pool: &SqlitePool, id: &str) -> Result<(), Editorial
     .execute(&mut *tx)
     .await?;
     // if it was current, promote latest non-deleted revision
-    let next: Option<String> = sqlx::query_scalar("SELECT id FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1").bind(&rev.text_id).fetch_optional(&mut *tx).await?;
+    let next: Option<String> = sqlx::query_scalar("SELECT id FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1").bind(&rev.text_id).fetch_optional(&mut *tx).await?;
     if let Some(next_id) = next.as_deref() {
         sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
             .bind(next_id)
@@ -1711,7 +1774,7 @@ pub async fn list_public_revisions_for_text(
         return Ok(vec![]);
     }
     let rows = sqlx::query(
-        "SELECT * FROM revisions WHERE text_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY created_at DESC",
+        "SELECT * FROM revisions WHERE text_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY julianday(created_at) DESC, rowid DESC",
     )
     .bind(text_id)
     .fetch_all(pool)
