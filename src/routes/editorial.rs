@@ -127,7 +127,6 @@ struct TextItem {
     id: String,
     title: String,
     visibility: String,
-    sort_order: i64,
 }
 
 pub async fn work_page(
@@ -155,7 +154,6 @@ pub async fn work_page(
             id: t.id,
             title: t.title,
             visibility: t.visibility.to_string(),
-            sort_order: t.sort_order,
         })
         .collect();
     let mut h = HeaderMap::new();
@@ -671,6 +669,36 @@ pub async fn move_text(
     }
     match editorial_store::move_text(&state.db, &id, form.new_work_id.trim()).await {
         Ok(t) => Redirect::to(&format!("/author/texts/{}", t.id)).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ReorderTextForm {
+    pub direction: String,
+    pub csrf_token: String,
+}
+
+/// Spec §3.1: author-defined order of texts within a work.
+pub async fn reorder_text(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ReorderTextForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let dir = match form.direction.trim() {
+        "up" => crate::editorial::TextReorder::Up,
+        "down" => crate::editorial::TextReorder::Down,
+        _ => return bad("direction must be up or down"),
+    };
+    match editorial_store::reorder_text_in_work(&state.db, &id, dir).await {
+        Ok(t) => Redirect::to(&format!("/author/works/{}", t.work_id)).into_response(),
         Err(e) => bad(e),
     }
 }

@@ -169,9 +169,9 @@ pub async fn list_texts_for_work(
     include_deleted: bool,
 ) -> Result<Vec<Text>, EditorialError> {
     let sql = if include_deleted {
-        "SELECT * FROM texts WHERE work_id=?1 ORDER BY sort_order ASC, created_at ASC"
+        "SELECT * FROM texts WHERE work_id=?1 ORDER BY sort_order ASC, created_at ASC, rowid ASC"
     } else {
-        "SELECT * FROM texts WHERE work_id=?1 AND deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC"
+        "SELECT * FROM texts WHERE work_id=?1 AND deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC, rowid ASC"
     };
     let rows = sqlx::query(sql).bind(work_id).fetch_all(pool).await?;
     rows.into_iter().map(row_to_text).collect()
@@ -202,13 +202,109 @@ pub async fn move_text(
     .fetch_one(pool)
     .await?;
     let sort_order = max_order.unwrap_or(-1) + 1;
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE texts SET work_id=?1, sort_order=?2, updated_at=?3 WHERE id=?4")
         .bind(new_work_id)
         .bind(sort_order)
         .bind(&now)
         .bind(text_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    compact_text_order_tx(&mut tx, &text.work_id).await?;
+    tx.commit().await?;
+    get_text(pool, text_id)
+        .await?
+        .ok_or(EditorialError::NotFound)
+}
+
+/// Renumber live texts of `work_id` densely (`0, 1, ...`) in their current order.
+async fn compact_text_order_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    work_id: &str,
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC, rowid ASC",
+    )
+    .bind(work_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let now = now_rfc3339();
+    for (idx, id) in ids.iter().enumerate() {
+        sqlx::query(
+            "UPDATE texts SET sort_order=?1, updated_at=?2 WHERE id=?3 AND sort_order != ?1",
+        )
+        .bind(idx as i64)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Reorder a live text within its parent work's author-defined order (spec §3.1).
+/// `sort_order` values of live texts are renumbered densely in a single transaction;
+/// trashed texts are left untouched and keep their position context.
+pub async fn reorder_text_in_work(
+    pool: &SqlitePool,
+    text_id: &str,
+    direction: crate::editorial::TextReorder,
+) -> Result<Text, EditorialError> {
+    let mut tx = pool.begin().await?;
+    let text = sqlx::query("SELECT * FROM texts WHERE id=?1")
+        .bind(text_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(row_to_text)
+        .transpose()?
+        .ok_or(EditorialError::NotFound)?;
+    if text.deleted_at.is_some() {
+        return Err(EditorialError::Conflict("text is deleted".into()));
+    }
+    let work_deleted: Option<Option<String>> =
+        sqlx::query_scalar("SELECT deleted_at FROM works WHERE id=?1")
+            .bind(&text.work_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match work_deleted {
+        None => return Err(EditorialError::NotFound),
+        Some(Some(_)) => return Err(EditorialError::Conflict("work is deleted".into())),
+        Some(None) => {}
+    }
+
+    let mut ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC, rowid ASC",
+    )
+    .bind(&text.work_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let Some(pos) = ids.iter().position(|id| id == text_id) else {
+        return Err(EditorialError::NotFound);
+    };
+    let swap_with = match direction {
+        crate::editorial::TextReorder::Up if pos > 0 => Some(pos - 1),
+        crate::editorial::TextReorder::Down if pos + 1 < ids.len() => Some(pos + 1),
+        _ => None,
+    };
+    if let Some(other) = swap_with {
+        ids.swap(pos, other);
+        let now = now_rfc3339();
+        for (idx, id) in ids.iter().enumerate() {
+            sqlx::query(
+                "UPDATE texts SET sort_order=?1, updated_at=CASE WHEN id=?2 THEN ?3 ELSE updated_at END WHERE id=?4",
+            )
+            .bind(idx as i64)
+            .bind(text_id)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    } else {
+        // Keep dense numbering even when boundary move is a no-op.
+        compact_text_order_tx(&mut tx, &text.work_id).await?;
+    }
+    tx.commit().await?;
     get_text(pool, text_id)
         .await?
         .ok_or(EditorialError::NotFound)
@@ -274,6 +370,15 @@ pub async fn create_revision(
         .ok_or(EditorialError::NotFound)?;
     if text.deleted_at.is_some() {
         return Err(EditorialError::Conflict("text is deleted".into()));
+    }
+    let work_deleted: Option<String> =
+        sqlx::query_scalar("SELECT deleted_at FROM works WHERE id=?1")
+            .bind(&text.work_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    if work_deleted.is_some() {
+        return Err(EditorialError::Conflict("work is deleted".into()));
     }
     let setting = get_new_revision_default(pool).await?;
     let visibility = visibility_override
@@ -1161,6 +1266,350 @@ mod tests {
         assert_eq!(rev.performance_id, None);
         assert!(rev.deleted_at.is_none());
     }
+
+    async fn assert_current_invariant(pool: &SqlitePool, text_id: &str) {
+        let text = get_text(pool, text_id).await.unwrap().unwrap();
+        let flagged: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM revisions WHERE text_id=?1 AND is_current=1 AND deleted_at IS NULL",
+        )
+        .bind(text_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let trashed_flagged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM revisions WHERE text_id=?1 AND is_current=1 AND deleted_at IS NOT NULL",
+        )
+        .bind(text_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            trashed_flagged, 0,
+            "no trashed revision may have is_current=1"
+        );
+        if text.deleted_at.is_some() {
+            // While a text is in trash, all its trashed revisions have is_current=0;
+            // current_revision_id is kept as a bookmark of the author's prior choice
+            // (never pointing at a purged or foreign revision).
+            assert!(flagged.is_empty());
+            if let Some(cid) = text.current_revision_id.as_deref() {
+                let belongs: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM revisions WHERE id=?1 AND text_id=?2")
+                        .bind(cid)
+                        .bind(text_id)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                assert_eq!(belongs, 1, "current bookmark must belong to this text");
+            }
+            return;
+        }
+        match text.current_revision_id.as_deref() {
+            Some(cid) => {
+                assert_eq!(flagged, vec![cid.to_string()]);
+                let rev = get_revision(pool, cid).await.unwrap().unwrap();
+                assert_eq!(rev.text_id, text_id);
+                assert!(rev.deleted_at.is_none());
+            }
+            None => {
+                assert!(
+                    flagged.is_empty(),
+                    "no current pointer but is_current flags set"
+                );
+                let live: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM revisions WHERE text_id=?1 AND deleted_at IS NULL",
+                )
+                .bind(text_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(live, 0, "live revisions exist but current is NULL");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reorder_texts_defines_order_and_compacts_across_moves_and_trash() {
+        use crate::editorial::TextReorder;
+        let pool = test_pool().await;
+        let w1 = create_work(&pool, "W1", "", Visibility::Private)
+            .await
+            .unwrap();
+        let w2 = create_work(&pool, "W2", "", Visibility::Private)
+            .await
+            .unwrap();
+        let a = create_text(&pool, &w1.id, "A", "", Visibility::Private)
+            .await
+            .unwrap();
+        let b = create_text(&pool, &w1.id, "B", "", Visibility::Private)
+            .await
+            .unwrap();
+        let c = create_text(&pool, &w1.id, "C", "", Visibility::Private)
+            .await
+            .unwrap();
+        let _x = create_text(&pool, &w2.id, "X", "", Visibility::Private)
+            .await
+            .unwrap();
+
+        let titles =
+            |rows: Vec<Text>| -> Vec<String> { rows.into_iter().map(|t| t.title).collect() };
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w1.id, false).await.unwrap()),
+            vec!["A", "B", "C"]
+        );
+
+        // Boundary moves are safe no-ops.
+        reorder_text_in_work(&pool, &a.id, TextReorder::Up)
+            .await
+            .unwrap();
+        reorder_text_in_work(&pool, &c.id, TextReorder::Down)
+            .await
+            .unwrap();
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w1.id, false).await.unwrap()),
+            vec!["A", "B", "C"]
+        );
+
+        // Move C up twice -> C, A, B (public order follows too).
+        reorder_text_in_work(&pool, &c.id, TextReorder::Up)
+            .await
+            .unwrap();
+        reorder_text_in_work(&pool, &c.id, TextReorder::Up)
+            .await
+            .unwrap();
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w1.id, false).await.unwrap()),
+            vec!["C", "A", "B"]
+        );
+
+        // Move A to another work: appended at end of W2, W1 compacted.
+        move_text(&pool, &a.id, &w2.id).await.unwrap();
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w1.id, false).await.unwrap()),
+            vec!["C", "B"]
+        );
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w2.id, false).await.unwrap()),
+            vec!["X", "A"]
+        );
+
+        // Trashed texts don't leave gaps; reordering skips trashed entries.
+        trash_text(&pool, &b.id).await.unwrap();
+        let d = create_text(&pool, &w1.id, "D", "", Visibility::Private)
+            .await
+            .unwrap();
+        reorder_text_in_work(&pool, &d.id, TextReorder::Up)
+            .await
+            .unwrap();
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w1.id, false).await.unwrap()),
+            vec!["D", "C"]
+        );
+        assert!(
+            reorder_text_in_work(&pool, &b.id, TextReorder::Up)
+                .await
+                .is_err()
+        );
+
+        // Trashed parent work refuses reordering.
+        trash_work(&pool, &w1.id).await.unwrap();
+        assert!(
+            reorder_text_in_work(&pool, &c.id, TextReorder::Down)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            titles(list_texts_for_work(&pool, &w2.id, false).await.unwrap()),
+            vec!["X", "A"]
+        );
+    }
+
+    #[tokio::test]
+    async fn trash_and_restore_preserve_current_invariants_in_all_nested_combinations() {
+        let pool = test_pool().await;
+        let work = create_work(&pool, "W", "", Visibility::Private)
+            .await
+            .unwrap();
+        let text = create_text(&pool, &work.id, "T", "", Visibility::Private)
+            .await
+            .unwrap();
+        let r1 = create_revision(&pool, &text.id, "one", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r2 = create_revision(&pool, &text.id, "two", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        let r3 = create_revision(&pool, &text.id, "three", RevisionSource::Manual, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r3.id.clone())
+        );
+
+        // 1. Trashing a NON-current revision must NOT change current_revision_id.
+        trash_revision(&pool, &r1.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r3.id.clone()),
+            "trashing non-current revision must preserve current"
+        );
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 2. Independently trashed revision stays trashed across parent trash/restore,
+        // and is never promoted as current.
+        trash_text(&pool, &text.id).await.unwrap();
+        assert_current_invariant(&pool, &text.id).await;
+        // Cannot create a revision on a trashed text or inside a trashed work.
+        assert!(
+            create_revision(&pool, &text.id, "x", RevisionSource::Manual, None, None)
+                .await
+                .is_err()
+        );
+        restore_text(&pool, &text.id).await.unwrap();
+        assert_current_invariant(&pool, &text.id).await;
+        let r1_after = get_revision(&pool, &r1.id).await.unwrap().unwrap();
+        assert!(
+            r1_after.deleted_at.is_some(),
+            "independently trashed stays trashed"
+        );
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r3.id.clone())
+        );
+
+        // 3. Restore an old revision: does not hijack current when a valid current exists.
+        restore_revision(&pool, &r1.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r3.id.clone())
+        );
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 4. Trashing current promotes latest surviving (r2, since r3 is next trash).
+        trash_revision(&pool, &r3.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r2.id.clone())
+        );
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 5. Purge non-current trashed revision: current untouched.
+        purge_revision(&pool, &r3.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r2.id.clone())
+        );
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 6. Purge current after trashing it when another live revision exists: promotes survivor.
+        trash_revision(&pool, &r2.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r1.id.clone())
+        );
+        purge_revision(&pool, &r2.id).await.unwrap();
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 7. Independently trashed current revision (r1) then restore it while none live -> becomes current.
+        trash_revision(&pool, &r1.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            None
+        );
+        assert_current_invariant(&pool, &text.id).await;
+        restore_revision(&pool, &r1.id).await.unwrap();
+        assert_eq!(
+            get_text(&pool, &text.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .current_revision_id,
+            Some(r1.id.clone())
+        );
+        assert_current_invariant(&pool, &text.id).await;
+
+        // 8. Parent work trashed while a revision is independently trashed, then work purged:
+        //    all revisions of deleted texts are removed, surviving texts/revisions untouched.
+        let (w_other, t_other) =
+            create_text_with_auto_work(&pool, None, "Other", "", Visibility::Private)
+                .await
+                .unwrap();
+        let keep_rev = create_revision(
+            &pool,
+            &t_other.id,
+            "keep",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        trash_revision(&pool, &r1.id).await.unwrap(); // r1 independently trashed
+        trash_work(&pool, &work.id).await.unwrap();
+        assert!(
+            create_revision(&pool, &text.id, "x", RevisionSource::Manual, None, None)
+                .await
+                .is_err()
+        );
+        assert_current_invariant(&pool, &text.id).await;
+        purge_work(&pool, &work.id).await.unwrap();
+
+        let remaining_for_deleted: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM revisions WHERE text_id=?1")
+                .bind(&text.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining_for_deleted, 0,
+            "no surviving revisions left behind for purged text"
+        );
+        assert!(get_revision(&pool, &keep_rev.id).await.unwrap().is_some());
+        assert!(get_work(&pool, &w_other.id).await.unwrap().is_some());
+
+        // 9. Cross-text current_revision_id pointing at a trashed/deleted revision is healed on restore.
+        sqlx::query("UPDATE texts SET current_revision_id='nonexistent' WHERE id=?1")
+            .bind(&t_other.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        trash_text(&pool, &t_other.id).await.unwrap();
+        restore_text(&pool, &t_other.id).await.unwrap();
+        assert_current_invariant(&pool, &t_other.id).await;
+    }
 }
 
 pub async fn update_work(
@@ -1294,7 +1743,7 @@ pub async fn trash_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     // mark texts not already deleted
     sqlx::query("UPDATE texts SET deleted_at=?1, deleted_by_parent_id=?2, updated_at=?1 WHERE work_id=?3 AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
     // mark revisions under texts of this work that are not deleted.
-    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2, is_current=0 WHERE text_id IN (SELECT id FROM texts WHERE work_id=?3) AND deleted_at IS NULL").bind(&now).bind(id).bind(id).execute(&mut *tx).await?;
     // Spec §7.1: associated performances move to the trash too. Performances already
     // trashed independently keep their own context (trashed_by_parent_id IS NULL or
     // their earlier parent text id), and state_before_trash records the exact status.
@@ -1322,6 +1771,14 @@ pub async fn restore_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
     // restore descendants deleted by this work only
     sqlx::query("UPDATE texts SET deleted_at=NULL, deleted_by_parent_id=NULL, updated_at=?1 WHERE work_id=?2 AND deleted_by_parent_id=?2").bind(&now).bind(id).execute(&mut *tx).await?;
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1) AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    let live_text_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    for tid in &live_text_ids {
+        ensure_valid_current_revision_tx(&mut tx, tid).await?;
+    }
     // Restore performances trashed via their text, only for texts that are now live
     // (texts independently trashed before this work remain deleted, and their
     // cascade-trashed performances stay deleted with them). Spec §7.1/§7.4.
@@ -1358,7 +1815,7 @@ pub async fn trash_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
-    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=?2, is_current=0 WHERE text_id=?2 AND deleted_at IS NULL").bind(&now).bind(id).execute(&mut *tx).await?;
     // Spec §7.2: associated performances move to the trash with the text; ones
     // already trashed independently are untouched.
     sqlx::query(
@@ -1389,6 +1846,7 @@ pub async fn restore_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
         return Err(EditorialError::NotFound);
     }
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE text_id=?1 AND deleted_by_parent_id=?1").bind(id).execute(&mut *tx).await?;
+    ensure_valid_current_revision_tx(&mut tx, id).await?;
     // Restore only performances moved to trash via this text (spec §7.2/§7.4).
     sqlx::query(
         "UPDATE performances \
@@ -1404,15 +1862,77 @@ pub async fn restore_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialEr
     Ok(())
 }
 
+/// Ensure a text's `current_revision_id` and per-revision `is_current` flags point
+/// to a valid (non-trashed) revision of that text, promoting the latest non-trashed
+/// revision only when no valid current revision exists. Never changes an already
+/// valid current revision and never touches trashed revisions. Idempotent.
+async fn ensure_valid_current_revision_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    text_id: &str,
+) -> Result<(), sqlx::Error> {
+    let current_id: Option<String> =
+        sqlx::query_scalar("SELECT current_revision_id FROM texts WHERE id=?1")
+            .bind(text_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let valid_current: Option<String> = match current_id.as_deref() {
+        Some(cid) => {
+            sqlx::query_scalar(
+                "SELECT id FROM revisions WHERE id=?1 AND text_id=?2 AND deleted_at IS NULL",
+            )
+            .bind(cid)
+            .bind(text_id)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+        None => None,
+    };
+    let chosen: Option<String> = match valid_current {
+        Some(cid) => Some(cid),
+        None => {
+            sqlx::query_scalar(
+                "SELECT id FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1",
+            )
+            .bind(text_id)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+    };
+    sqlx::query(
+        "UPDATE revisions SET is_current=CASE WHEN id=?2 THEN 1 ELSE 0 END WHERE text_id=?1 AND is_current != (CASE WHEN id=?2 THEN 1 ELSE 0 END)",
+    )
+    .bind(text_id)
+    .bind(chosen.as_deref())
+    .execute(&mut **tx)
+    .await?;
+    if current_id.as_deref() != chosen.as_deref() {
+        let now = now_rfc3339();
+        sqlx::query("UPDATE texts SET current_revision_id=?1, updated_at=?2 WHERE id=?3")
+            .bind(chosen.as_deref())
+            .bind(&now)
+            .bind(text_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 pub async fn trash_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let now = now_rfc3339();
-    let rev = get_revision(pool, id)
+    let mut tx = pool.begin().await?;
+    let rev = sqlx::query("SELECT * FROM revisions WHERE id=?1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
         .await?
+        .map(row_to_revision)
+        .transpose()?
         .ok_or(EditorialError::NotFound)?;
     if rev.deleted_at.is_some() {
         return Err(EditorialError::NotFound);
     }
-    let mut tx = pool.begin().await?;
+    // Trash only this revision: §7.3 lifecycle is independent of its text and
+    // other revisions. If it was not current, current_revision_id is preserved
+    // (spec §6.4 / principle 5). If it was current, promote latest non-deleted.
     sqlx::query(
         "UPDATE revisions SET deleted_at=?1, deleted_by_parent_id=NULL, is_current=0 WHERE id=?2",
     )
@@ -1420,75 +1940,43 @@ pub async fn trash_revision(pool: &SqlitePool, id: &str) -> Result<(), Editorial
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    // if it was current, promote latest non-deleted revision
-    let next: Option<String> = sqlx::query_scalar("SELECT id FROM revisions WHERE text_id=?1 AND deleted_at IS NULL ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1").bind(&rev.text_id).fetch_optional(&mut *tx).await?;
-    if let Some(next_id) = next.as_deref() {
-        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
-            .bind(next_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE texts SET current_revision_id=?1, updated_at=?2 WHERE id=?3")
-            .bind(next_id)
-            .bind(&now)
-            .bind(&rev.text_id)
-            .execute(&mut *tx)
-            .await?;
-    } else {
-        sqlx::query("UPDATE texts SET current_revision_id=NULL, updated_at=?1 WHERE id=?2")
-            .bind(&now)
-            .bind(&rev.text_id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    ensure_valid_current_revision_tx(&mut tx, &rev.text_id).await?;
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn restore_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
-    let rev = get_revision(pool, id)
+    let mut tx = pool.begin().await?;
+    let rev = sqlx::query("SELECT * FROM revisions WHERE id=?1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
         .await?
+        .map(row_to_revision)
+        .transpose()?
         .ok_or(EditorialError::NotFound)?;
-    let text = get_text(pool, &rev.text_id)
-        .await?
-        .ok_or(EditorialError::NotFound)?;
-    if text.deleted_at.is_some() {
-        return Err(EditorialError::Conflict("parent text is deleted".into()));
+    let text_deleted: Option<Option<String>> =
+        sqlx::query_scalar("SELECT deleted_at FROM texts WHERE id=?1")
+            .bind(&rev.text_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match text_deleted {
+        None => return Err(EditorialError::NotFound),
+        Some(Some(_)) => return Err(EditorialError::Conflict("parent text is deleted".into())),
+        Some(None) => {}
     }
     if rev.deleted_at.is_none() || rev.deleted_by_parent_id.is_some() {
         return Err(EditorialError::Conflict(
             "revision was deleted by parent or not deleted".into(),
         ));
     }
-    let now = now_rfc3339();
+    // Single atomic transaction (§7.4): restore revision and only become current
+    // if the text currently lacks a valid current revision.
     sqlx::query("UPDATE revisions SET deleted_at=NULL, deleted_by_parent_id=NULL WHERE id=?1")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    // do not auto-make current; author can choose. But if no current exists, make it current.
-    let has_current: Option<String> =
-        sqlx::query_scalar("SELECT current_revision_id FROM texts WHERE id=?1")
-            .bind(&rev.text_id)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-    if has_current.is_none() {
-        let mut tx = pool.begin().await?;
-        sqlx::query("UPDATE revisions SET is_current=0 WHERE text_id=?1")
-            .bind(&rev.text_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE revisions SET is_current=1 WHERE id=?1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE texts SET current_revision_id=?1, updated_at=?2 WHERE id=?3")
-            .bind(id)
-            .bind(&now)
-            .bind(&rev.text_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-    }
+    ensure_valid_current_revision_tx(&mut tx, &rev.text_id).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1551,7 +2039,7 @@ async fn detach_performances_from_trashed_texts_of_work(
     work_id: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE performances SET text_id=NULL, trashed_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1)",
+        "UPDATE performances SET text_id=NULL, trashed_by_parent_id=NULL WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)",
     )
     .bind(work_id)
     .execute(&mut **tx)
@@ -1581,7 +2069,7 @@ pub async fn empty_trash(pool: &SqlitePool) -> Result<(), EditorialError> {
             .await?;
     purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_trashed_texts(&mut tx).await?;
-    sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL")
+    sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL OR text_id IN (SELECT id FROM texts WHERE deleted_at IS NOT NULL)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM texts WHERE deleted_at IS NOT NULL")
@@ -1607,15 +2095,16 @@ pub async fn purge_work(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
         return Err(EditorialError::NotFound);
     }
     let trashed_perf_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM performances WHERE status='trashed' AND text_id IN (SELECT id FROM texts WHERE work_id=?1)",
+        "SELECT id FROM performances WHERE status='trashed' AND text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
     purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_trashed_texts_of_work(&mut tx, id).await?;
-    // Delete children first to satisfy FK constraints.
-    sqlx::query("DELETE FROM revisions WHERE deleted_at IS NOT NULL AND text_id IN (SELECT id FROM texts WHERE work_id=?1)")
+    // Delete children first to satisfy FK constraints, and strictly limit deletion
+    // to trashed texts' revisions (never touch a surviving text's revisions).
+    sqlx::query("DELETE FROM revisions WHERE text_id IN (SELECT id FROM texts WHERE work_id=?1 AND deleted_at IS NOT NULL)")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -1653,7 +2142,7 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
             .await?;
     purge_trashed_performance_ids(&mut tx, trashed_perf_ids).await?;
     detach_performances_from_text(&mut tx, id).await?;
-    sqlx::query("DELETE FROM revisions WHERE text_id=?1 AND deleted_at IS NOT NULL")
+    sqlx::query("DELETE FROM revisions WHERE text_id=?1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -1671,6 +2160,14 @@ pub async fn purge_text(pool: &SqlitePool, id: &str) -> Result<(), EditorialErro
 /// Permanently delete a trashed revision. Its originating performance is untouched.
 pub async fn purge_revision(pool: &SqlitePool, id: &str) -> Result<(), EditorialError> {
     let mut tx = pool.begin().await?;
+    let text_id: Option<String> =
+        sqlx::query_scalar("SELECT text_id FROM revisions WHERE id=?1 AND deleted_at IS NOT NULL")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(text_id) = text_id else {
+        return Err(EditorialError::NotFound);
+    };
     let res = sqlx::query("DELETE FROM revisions WHERE id=?1 AND deleted_at IS NOT NULL")
         .bind(id)
         .execute(&mut *tx)
@@ -1678,10 +2175,9 @@ pub async fn purge_revision(pool: &SqlitePool, id: &str) -> Result<(), Editorial
     if res.rows_affected() == 0 {
         return Err(EditorialError::NotFound);
     }
-    sqlx::query("UPDATE texts SET current_revision_id=NULL WHERE current_revision_id=?1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    // Never leave current_revision_id pointing at the purged revision; promote a
+    // surviving non-trashed revision if one exists and the text is live.
+    ensure_valid_current_revision_tx(&mut tx, &text_id).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1731,7 +2227,7 @@ pub async fn list_public_texts_for_work(
     if work.deleted_at.is_some() || work.visibility != Visibility::Public {
         return Ok(vec![]);
     }
-    let rows = sqlx::query("SELECT * FROM texts WHERE work_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY sort_order ASC, created_at ASC").bind(work_id).fetch_all(pool).await?;
+    let rows = sqlx::query("SELECT * FROM texts WHERE work_id=?1 AND deleted_at IS NULL AND visibility='public' ORDER BY sort_order ASC, created_at ASC, rowid ASC").bind(work_id).fetch_all(pool).await?;
     rows.into_iter().map(row_to_text).collect()
 }
 

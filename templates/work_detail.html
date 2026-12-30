@@ -48,6 +48,7 @@
 </section>
 <section class="form-card">
   <h2>Texts</h2>
+  <p class="muted">Texts appear on the public work page in this order. Use Move up / Move down to set your preferred order.</p>
   {% if texts.is_empty() %}
   <p class="muted">No texts yet.</p>
   {% else %}
@@ -56,10 +57,14 @@
     <tbody>
       {% for t in texts %}
       <tr>
-        <td style="padding:.4rem;">{{ t.sort_order }}</td>
+        <td style="padding:.4rem;">{{ loop.index }}</td>
         <td style="padding:.4rem;">{{ t.title }}</td>
         <td style="padding:.4rem;">{{ t.visibility }}</td>
-        <td style="padding:.4rem;"><a class="btn-primary" href="/author/texts/{{ t.id }}">Open</a></td>
+        <td style="padding:.4rem;">
+          <a class="btn-primary" href="/author/texts/{{ t.id }}">Open</a>
+          {% if !loop.first %}<form method="post" action="/author/texts/{{ t.id }}/reorder" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="direction" value="up" /><button type="submit" class="btn-secondary">Move up</button></form>{% endif %}
+          {% if !loop.last %}<form method="post" action="/author/texts/{{ t.id }}/reorder" style="display:inline;"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="hidden" name="direction" value="down" /><button type="submit" class="btn-secondary">Move down</button></form>{% endif %}
+        </td>
       </tr>
       {% endfor %}
     </tbody>

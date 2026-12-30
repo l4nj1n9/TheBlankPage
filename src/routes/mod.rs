@@ -205,6 +205,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(editorial::trash_revision),
         )
         .route("/author/texts/{id}/move", post(editorial::move_text))
+        .route("/author/texts/{id}/reorder", post(editorial::reorder_text))
         .route(
             "/author/texts/{id}/restore",
             post(editorial::restore_text_route),
@@ -4961,5 +4962,478 @@ mod tests {
         )
         .unwrap();
         assert!(html.contains("All calendar days use the site timezone: America/New_York."));
+    }
+
+    #[tokio::test]
+    async fn reorder_texts_route_requires_auth_csrf_and_orders_public_work_page() {
+        use crate::editorial::Visibility;
+        use crate::editorial_store as store;
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let work = store::create_work(&state.db, "Ordered Book", "", Visibility::Public)
+            .await
+            .unwrap();
+        let mut text_ids = Vec::new();
+        for name in ["Alpha", "Beta", "Gamma"] {
+            let t = store::create_text(&state.db, &work.id, name, "", Visibility::Public)
+                .await
+                .unwrap();
+            text_ids.push(t.id);
+        }
+
+        let app = test_router(state.clone());
+        let post_reorder = |uri: String, body: String, cookie: Option<String>| {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/x-www-form-urlencoded");
+            if let Some(c) = cookie {
+                b = b.header("cookie", c);
+            }
+            app.clone().oneshot(b.body(Body::from(body)).unwrap())
+        };
+
+        // Unauthenticated -> redirected to login, no reorder applied.
+        let res = post_reorder(
+            format!("/author/texts/{}/reorder", text_ids[2]),
+            format!("csrf_token={csrf}&direction=up"),
+            Some(format!("tbp_csrf={csrf}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers().get("location").unwrap(), "/login");
+
+        // Authenticated with wrong/missing CSRF match -> forbidden.
+        let res = post_reorder(
+            format!("/author/texts/{}/reorder", text_ids[2]),
+            "csrf_token=wrong-token&direction=up".to_string(),
+            Some(format!("tbp_author={token}; tbp_csrf={csrf}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Invalid direction -> 400.
+        let res = post_reorder(
+            format!("/author/texts/{}/reorder", text_ids[2]),
+            format!("csrf_token={csrf}&direction=sideways"),
+            Some(format!("tbp_author={token}; tbp_csrf={csrf}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Move Gamma up twice -> Gamma, Alpha, Beta.
+        for _ in 0..2 {
+            let res = post_reorder(
+                format!("/author/texts/{}/reorder", text_ids[2]),
+                format!("csrf_token={csrf}&direction=up"),
+                Some(format!("tbp_author={token}; tbp_csrf={csrf}")),
+            )
+            .await
+            .unwrap();
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                res.headers().get("location").unwrap().to_str().unwrap(),
+                format!("/author/works/{}", work.id)
+            );
+        }
+
+        // Public work page lists titles in the author's chosen order.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/works/{}", work.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        let pos = |needle: &str| body.find(needle).unwrap();
+        assert!(pos("Gamma") < pos("Alpha") && pos("Alpha") < pos("Beta"));
+
+        // Author work detail shows loop.index (1,2,3), no raw gaps, and reorder forms.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/author/works/{}", work.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains(&format!("/author/texts/{}/reorder", text_ids[2])));
+        assert!(body.contains("Move up") && body.contains("Move down"));
+
+        // Trashing a text and adding a new one leaves dense public ordering.
+        store::trash_text(&state.db, &text_ids[0]).await.unwrap();
+        let d = store::create_text(&state.db, &work.id, "Delta", "", Visibility::Public)
+            .await
+            .unwrap();
+        let res = post_reorder(
+            format!("/author/texts/{}/reorder", d.id),
+            format!("csrf_token={csrf}&direction=up"),
+            Some(format!("tbp_author={token}; tbp_csrf={csrf}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let orders: Vec<i64> = sqlx::query_scalar(
+            "SELECT sort_order FROM texts WHERE work_id=?1 AND deleted_at IS NULL ORDER BY sort_order",
+        )
+        .bind(&work.id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(orders, vec![0, 1, 2]);
+
+        // Reordering a trashed text is rejected (400).
+        let res = post_reorder(
+            format!("/author/texts/{}/reorder", text_ids[0]),
+            format!("csrf_token={csrf}&direction=up"),
+            Some(format!("tbp_author={token}; tbp_csrf={csrf}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn purge_child_while_parent_trashed_is_safe_and_never_restored() {
+        use crate::editorial::{RevisionSource, Visibility};
+        use crate::editorial_store as store;
+        use crate::performance::{CreatePerformanceInput, PerformanceStatus};
+        use crate::performance_store as pstore;
+
+        // Use db::connect so PRAGMA foreign_keys=ON is enforced on every route query.
+        let mut state = test_state().await;
+        state.db = crate::db::connect("sqlite::memory:").await.unwrap();
+        crate::db::migrate(&state.db).await.unwrap();
+        let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(fk, 1);
+
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+
+        let work = store::create_work(&state.db, "W", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t1 = store::create_text(&state.db, &work.id, "T1", "", Visibility::Private)
+            .await
+            .unwrap();
+        let t2 = store::create_text(&state.db, &work.id, "T2", "", Visibility::Private)
+            .await
+            .unwrap();
+        store::create_revision(
+            &state.db,
+            &t1.id,
+            "t1r1",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let t1_keep_rev = store::create_revision(
+            &state.db,
+            &t1.id,
+            "t1r2-cascade",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let t1_purge_rev = store::create_revision(
+            &state.db,
+            &t1.id,
+            "t1r3-ind-purge",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let t2_rev = store::create_revision(
+            &state.db,
+            &t2.id,
+            "t2r1",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        // Independent trashed revision on T2 (must survive work restore as trashed).
+        let t2_ind_trashed = store::create_revision(
+            &state.db,
+            &t2.id,
+            "t2r-ind",
+            RevisionSource::Manual,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        store::trash_revision(&state.db, &t2_ind_trashed.id)
+            .await
+            .unwrap();
+
+        // Performances on T1, T2 and an independent surviving text T3.
+        let (_w3, t3) =
+            store::create_text_with_auto_work(&state.db, None, "T3", "", Visibility::Private)
+                .await
+                .unwrap();
+        let mk_perf = |title: &str, text_id: &str, scheduled: bool| CreatePerformanceInput {
+            title: title.to_string(),
+            description: None,
+            planned_start_at: None,
+            planned_duration_minutes: None,
+            target_kind: None,
+            target_value: None,
+            published: Some(false),
+            visibility: None,
+            start_at_time: None,
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: Some(scheduled),
+            text_id: Some(text_id.to_string()),
+        };
+        let p1 = pstore::create_performance(&state.db, mk_perf("P1-on-T1", &t1.id, false))
+            .await
+            .unwrap();
+        let p2 = pstore::create_performance(&state.db, mk_perf("P2-sched-on-T2", &t2.id, true))
+            .await
+            .unwrap();
+        let p3 = pstore::create_performance(&state.db, mk_perf("P3-ind-trashed", &t1.id, false))
+            .await
+            .unwrap();
+        pstore::trash_performance(&state.db, &p3.id).await.unwrap();
+        // Surviving revision on T3 cites P3 as provenance; purging P3 must only detach it (§7.5).
+        let survivor_rev = store::create_revision(
+            &state.db,
+            &t3.id,
+            "born from P3",
+            RevisionSource::Performance,
+            Some(&p3.id),
+            None,
+        )
+        .await
+        .unwrap();
+
+        // T1 independently trashed BEFORE work trash; T2 cascades with work trash.
+        store::trash_text(&state.db, &t1.id).await.unwrap();
+        store::trash_work(&state.db, &work.id).await.unwrap();
+
+        let app = test_router(state.clone());
+        let post = |uri: String, body: String| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let csrf_body = || format!("csrf_token={csrf}");
+
+        // Children cannot be restored individually while parent is trashed.
+        assert_eq!(
+            post(format!("/author/texts/{}/restore", t1.id), csrf_body())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post(
+                format!("/author/revisions/{}/restore", t1_keep_rev.id),
+                csrf_body()
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post(
+                format!("/author/performances/{}/restore", p1.id),
+                csrf_body()
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Purge an individually trashed revision, an independently trashed performance,
+        // and the whole trashed text T1 while parent work W is STILL in trash.
+        assert_eq!(
+            post(
+                format!("/author/revisions/{}/purge", t1_purge_rev.id),
+                csrf_body()
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            post(format!("/author/performances/{}/purge", p3.id), csrf_body())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        // Surviving revision kept, provenance detached, FK clean.
+        let sr = store::get_revision(&state.db, &survivor_rev.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sr.content_text, "born from P3");
+        assert_eq!(sr.performance_id, None);
+
+        assert_eq!(
+            post(format!("/author/texts/{}/purge", t1.id), csrf_body())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        assert!(store::get_text(&state.db, &t1.id).await.unwrap().is_none());
+        assert!(
+            store::get_revision(&state.db, &t1_keep_rev.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pstore::get_performance(&state.db, &p1.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // All non-trashed performances on T3 survived.
+        assert!(store::get_text(&state.db, &t3.id).await.unwrap().is_some());
+
+        // Restoring parent work W restores T2, its cascade-trashed revision and P2,
+        // never the purged T1/revisions/P1, and never independently trashed items.
+        assert_eq!(
+            post(format!("/author/works/{}/restore", work.id), csrf_body())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        assert!(
+            store::get_work(&state.db, &work.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_none()
+        );
+        assert!(store::get_text(&state.db, &t1.id).await.unwrap().is_none());
+        assert!(
+            store::get_revision(&state.db, &t1_keep_rev.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let t2_after = store::get_text(&state.db, &t2.id).await.unwrap().unwrap();
+        assert!(t2_after.deleted_at.is_none());
+        assert_eq!(
+            t2_after.current_revision_id.as_deref(),
+            Some(t2_rev.id.as_str())
+        );
+        assert!(
+            store::get_revision(&state.db, &t2_ind_trashed.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
+        let p2_after = pstore::get_performance(&state.db, &p2.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p2_after.status, PerformanceStatus::Scheduled);
+        assert!(
+            pstore::get_performance(&state.db, &p1.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Also verify work-level purge with FK ON: purge W after re-trashing it while
+        // an independently trashed performance and surviving T3 revision reference items.
+        store::trash_work(&state.db, &work.id).await.unwrap();
+        assert_eq!(
+            post(format!("/author/works/{}/purge", work.id), csrf_body())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        assert!(
+            store::get_work(&state.db, &work.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store::get_text(&state.db, &t2.id).await.unwrap().is_none());
+        assert!(store::get_text(&state.db, &t3.id).await.unwrap().is_some());
+        assert!(
+            store::get_revision(&state.db, &survivor_rev.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 }

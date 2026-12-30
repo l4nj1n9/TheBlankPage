@@ -59,6 +59,13 @@ impl fmt::Display for RevisionSource {
     }
 }
 
+/// Direction to reorder a text within its parent work's author-defined order (§3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextReorder {
+    Up,
+    Down,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewRevisionDefault {
