@@ -347,3 +347,113 @@ textarea:focus-visible {
   border-top: 1px dashed var(--line);
   border-bottom: 1px dashed var(--line);
 }
+
+.stats-section {
+  margin: 2rem 0;
+}
+.stats-section > h2 {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.35rem;
+}
+.stats-big {
+  font-size: 1.9rem;
+  line-height: 1.2;
+  margin: 0.25rem 0 0.4rem;
+  font-variant-numeric: tabular-nums;
+}
+.stats-unit {
+  font-size: 0.95rem;
+  color: var(--muted);
+  font-weight: normal;
+}
+.stats-chart-card {
+  margin-top: 1.25rem;
+}
+.stats-bars {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: 3px;
+  align-items: end;
+  margin-top: 1rem;
+}
+.stats-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 3px;
+  outline-offset: 2px;
+}
+.stats-bar-col:focus-visible {
+  outline: 2px solid var(--ink);
+  background: #efe9dc;
+}
+.stats-bar-track {
+  height: 140px;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  background: #f3eee3;
+  border-bottom: 1px solid var(--line);
+  border-radius: 2px 2px 0 0;
+}
+.stats-bar {
+  width: 100%;
+  min-height: 2px;
+  background: #3f5e45;
+  border-radius: 2px 2px 0 0;
+}
+.stats-bar[style*="height: 0%"] {
+  background: transparent;
+}
+.stats-bar-day {
+  font-size: 0.65rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.stats-chart-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
+.stats-details {
+  margin-top: 1.25rem;
+}
+.stats-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 0.35rem 0;
+}
+.stats-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fffdf8;
+  margin-top: 0.75rem;
+}
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+}
+.stats-table th,
+.stats-table td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.stats-table th {
+  background: #efe9dc;
+  font-weight: 600;
+}
+.stats-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.stats-footnote {
+  font-size: 0.88rem;
+  margin: 2rem 0 3rem;
+}

@@ -1,0 +1,221 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Author · Statistics</p>
+  <h1>Writing statistics</h1>
+  <p class="lede">Editorial corpus, revision cadence and live-performance activity.</p>
+  <p class="muted">All calendar days are UTC. Items in Trash are excluded from active metrics. <a href="/author">Back to dashboard</a></p>
+</section>
+
+{% if s.works_count == 0 && s.perf_sessions_total == 0 %}
+<section class="form-card">
+  <h2>No activity yet</h2>
+  <p class="muted">Create your first work or schedule a writing session to start seeing statistics here.</p>
+  <p><a class="btn-primary" href="/author/works">Create a work</a> · <a href="/performances/new">New performance</a></p>
+</section>
+{% endif %}
+
+<section class="stats-section" aria-labelledby="stats-library-h">
+  <h2 id="stats-library-h">Library overview</h2>
+  <div class="status-grid">
+    <article class="status-card">
+      <h3>Works</h3>
+      <p class="stats-big">{{ s.works_count }}</p>
+      <p class="muted">{{ s.works_public }} public · {{ s.works_count - s.works_public }} private</p>
+    </article>
+    <article class="status-card">
+      <h3>Texts</h3>
+      <p class="stats-big">{{ s.texts_count }}</p>
+      <p class="muted">{{ s.texts_public }} set public · {{ s.texts_effectively_public }} publicly reachable</p>
+    </article>
+    <article class="status-card">
+      <h3>Current corpus words</h3>
+      <p class="stats-big">{{ s.corpus_words_fmt }}</p>
+      <p class="muted">{{ s.corpus_chars_fmt }} characters across current revisions</p>
+    </article>
+    <article class="status-card">
+      <h3>Publicly readable words</h3>
+      <p class="stats-big">{{ s.public_words_fmt }}</p>
+      <p class="muted">Current revision public on public texts in public works</p>
+    </article>
+    <article class="status-card">
+      <h3>Revisions</h3>
+      <p class="stats-big">{{ s.revisions_total }}</p>
+      <p class="muted">{{ s.revisions_manual }} manual · {{ s.revisions_performance }} from performances</p>
+    </article>
+    <article class="status-card">
+      <h3>In Trash</h3>
+      <p class="stats-big">{{ s.trash_total }}</p>
+      <p class="muted">{{ s.trashed_works }} works · {{ s.trashed_texts }} texts · {{ s.trashed_revisions }} revisions · {{ s.trashed_performances }} performances · <a href="/author/trash">Open Trash</a></p>
+    </article>
+  </div>
+</section>
+
+<section class="stats-section" aria-labelledby="stats-cadence-h">
+  <h2 id="stats-cadence-h">Writing cadence</h2>
+  <div class="status-grid">
+    <article class="status-card">
+      <h3>Current streak</h3>
+      <p class="stats-big">{{ s.current_streak }} <span class="stats-unit">day{% if s.current_streak != 1 %}s{% endif %}</span></p>
+      <p class="muted">Consecutive active UTC days (today or ending yesterday)</p>
+    </article>
+    <article class="status-card">
+      <h3>Longest streak</h3>
+      <p class="stats-big">{{ s.longest_streak }} <span class="stats-unit">day{% if s.longest_streak != 1 %}s{% endif %}</span></p>
+      <p class="muted">Best run of consecutive active days</p>
+    </article>
+    <article class="status-card">
+      <h3>Active days (30d)</h3>
+      <p class="stats-big">{{ s.active_days_30 }} <span class="stats-unit">/ 30</span></p>
+      <p class="muted">Days with a saved revision or live typing</p>
+    </article>
+    <article class="status-card">
+      <h3>Words added (7d)</h3>
+      <p class="stats-big">{{ s.words_added_7d_fmt }}</p>
+      <p class="muted">Gross positive revision deltas, last 7 days</p>
+    </article>
+    <article class="status-card">
+      <h3>Words added (30d)</h3>
+      <p class="stats-big">{{ s.words_added_30d_fmt }}</p>
+      <p class="muted">Gross positive revision deltas, last 30 days</p>
+    </article>
+    <article class="status-card">
+      <h3>Net change (30d)</h3>
+      <p class="stats-big">{{ s.net_words_30d_fmt }}</p>
+      <p class="muted">Current words vs word count 30 days ago</p>
+    </article>
+    <article class="status-card">
+      <h3>Avg words / active day</h3>
+      <p class="stats-big">{{ s.avg_words_per_active_day_30 }}</p>
+      <p class="muted">30-day gross words added ÷ active days</p>
+    </article>
+  </div>
+
+  <div class="form-card stats-chart-card">
+    <h3>Words added per day — last 30 UTC days</h3>
+    {% if s.max_day_words > 0 %}
+    <p class="muted">Peak: {{ s.max_day_words }} words added in a single day. Exact figures in the daily table below.</p>
+    {% else %}
+    <p class="muted">No net word gains recorded on new revisions in the last 30 days.</p>
+    {% endif %}
+    <div class="stats-bars" role="list" aria-label="Words added per UTC day over the last 30 days">
+      {% for d in s.daily %}
+      <div class="stats-bar-col" role="listitem" tabindex="0" title="{{ d.date }}: {{ d.words_added }} words added · {{ d.revisions }} revision(s)" aria-label="{{ d.date }}: {{ d.words_added }} words added">
+        <div class="stats-bar-track">
+          <div class="stats-bar" style="height: {{ d.bar_pct }}%"></div>
+        </div>
+        <span class="stats-bar-day">{{ d.day_num }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="stats-chart-axis" aria-hidden="true"><span>{{ s.daily[0].label }}</span><span>{{ s.daily[14].label }}</span><span>{{ s.daily[29].label }}</span></div>
+
+    <details class="stats-details">
+      <summary>Daily breakdown table (last 30 days)</summary>
+      <div class="stats-table-wrap">
+        <table class="stats-table">
+          <thead>
+            <tr><th scope="col">Date (UTC)</th><th scope="col">Words added</th><th scope="col">Revisions</th><th scope="col">Sessions started</th><th scope="col">Characters typed live</th></tr>
+          </thead>
+          <tbody>
+            {% for d in s.daily %}
+            <tr><td>{{ d.date }}</td><td>{{ d.words_added }}</td><td>{{ d.revisions }}</td><td>{{ d.sessions }}</td><td>{{ d.typed_chars }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="stats-section" aria-labelledby="stats-perf-h">
+  <h2 id="stats-perf-h">Live performances &amp; live typing</h2>
+  <div class="status-grid">
+    <article class="status-card">
+      <h3>Performances (not in Trash)</h3>
+      <p class="stats-big">{{ s.perf_sessions_total }}</p>
+      <p class="muted">{{ s.perf_draft }} draft · {{ s.perf_scheduled }} scheduled · {{ s.perf_active }} active</p>
+    </article>
+    <article class="status-card">
+      <h3>Completed</h3>
+      <p class="stats-big">{{ s.perf_completed }}</p>
+      <p class="muted">{{ s.perf_cancelled }} cancelled · {{ s.perf_public }} public</p>
+    </article>
+    <article class="status-card">
+      <h3>Time spent writing live</h3>
+      <p class="stats-big">{{ s.perf_duration_total_fmt }}</p>
+      <p class="muted">Avg {{ s.perf_duration_avg_fmt }} across {{ s.perf_duration_count }} timed completed sessions</p>
+    </article>
+    <article class="status-card">
+      <h3>Targets reached</h3>
+      <p class="stats-big">{% if s.targets_total > 0 %}{{ s.targets_met }} / {{ s.targets_total }} <span class="stats-unit">({{ s.targets_pct }}%)</span>{% else %}—{% endif %}</p>
+      <p class="muted">Completed sessions with word or character goals</p>
+    </article>
+    <article class="status-card">
+      <h3>Characters typed live</h3>
+      <p class="stats-big">{{ s.typed_chars_total_fmt }}</p>
+      <p class="muted">{{ s.typed_chars_30d_fmt }} in last 30d · {{ s.pasted_chars_total_fmt }} chars pasted</p>
+    </article>
+    <article class="status-card">
+      <h3>Text edit events</h3>
+      <p class="stats-big">{{ s.text_events_total_fmt }}</p>
+      <p class="muted">Inserts, replacements, pastes and deletions in non-trashed logs</p>
+    </article>
+  </div>
+</section>
+
+<section class="stats-section" aria-labelledby="stats-works-h">
+  <h2 id="stats-works-h">Works breakdown</h2>
+  {% if s.work_rows.is_empty() %}
+  <p class="muted">No active works. <a href="/author/works">Create a work</a>.</p>
+  {% else %}
+  <div class="stats-table-wrap">
+    <table class="stats-table">
+      <thead>
+        <tr><th scope="col">Work</th><th scope="col">Visibility</th><th scope="col">Texts</th><th scope="col">Revisions</th><th scope="col">Current words</th><th scope="col">Last revision activity</th></tr>
+      </thead>
+      <tbody>
+        {% for row in s.work_rows %}
+        <tr>
+          <td><a href="/author/works/{{ row.id }}">{{ row.title }}</a></td>
+          <td>{{ row.visibility }}</td>
+          <td>{{ row.texts_count }}</td>
+          <td>{{ row.revisions_count }}</td>
+          <td>{{ row.words_fmt }}</td>
+          <td>{% if row.last_activity != "" %}{{ row.last_activity }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if !s.top_texts.is_empty() %}
+<section class="stats-section" aria-labelledby="stats-top-h">
+  <h2 id="stats-top-h">Longest texts (current revision)</h2>
+  <div class="stats-table-wrap">
+    <table class="stats-table">
+      <thead>
+        <tr><th scope="col">Text</th><th scope="col">Work</th><th scope="col">Words</th><th scope="col">Characters</th><th scope="col">Revisions</th><th scope="col">Visibility</th></tr>
+      </thead>
+      <tbody>
+        {% for row in s.top_texts %}
+        <tr>
+          <td><a href="/author/texts/{{ row.id }}">{{ row.title }}</a></td>
+          <td><a href="/author/works/{{ row.work_id }}">{{ row.work_title }}</a></td>
+          <td>{{ row.words_fmt }}</td>
+          <td>{{ row.chars_fmt }}</td>
+          <td>{{ row.revisions_count }}</td>
+          <td>{{ row.visibility }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<p class="muted stats-footnote">Definitions: “Words added” sums positive word-count differences between consecutive revisions of each text (a new text starts from 0 words), so saving many revisions without expanding the text does not inflate it. “Net change” compares each text’s current revision words with the latest revision from 30 days ago (including deletions). “Active days” count a day when at least one revision was saved or at least one live text insertion occurred.</p>
+{% endblock %}

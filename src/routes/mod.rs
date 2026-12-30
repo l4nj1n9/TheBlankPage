@@ -5,6 +5,7 @@ pub mod health;
 pub mod pages;
 pub mod performances;
 pub mod settings;
+pub mod stats;
 pub mod subscriptions;
 
 use crate::config::Config;
@@ -147,6 +148,7 @@ pub fn router(config: &Config, state: AppState) -> Router {
         )
         .route("/logout", post(auth::logout))
         .route("/author", get(pages::author_dashboard))
+        .route("/author/stats", get(stats::author_stats_page))
         .route("/author/settings", get(settings::page).post(settings::save))
         .route("/author/settings/test-smtp", post(settings::test_smtp))
         .route(
@@ -4615,5 +4617,113 @@ mod tests {
                 .any(|c| c.starts_with("tbp_author=") && c.ends_with("; Secure")),
             "rotated session cookie must carry Secure: {session_cookies:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn author_stats_requires_auth_is_no_store_and_excludes_trashed_titles() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Visible Work Alpha",
+            "Seed text",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::create_revision(
+            &state.db,
+            &text.id,
+            "alpha beta gamma delta",
+            crate::editorial::RevisionSource::Manual,
+            None,
+            Some(crate::editorial::Visibility::Public),
+        )
+        .await
+        .unwrap();
+
+        let (trash_work_row, trash_text_row) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "TRASHED_WORK_SECRET_TITLE",
+            "TRASHED_TEXT_SECRET_BODY",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_work(&state.db, &trash_work_row.id)
+            .await
+            .unwrap();
+        assert!(trash_text_row.id != text.id);
+
+        let app = test_router(state.clone());
+
+        // Unauthenticated -> redirect to /login.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author/stats")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+            "/login"
+        );
+
+        // Authenticated -> 200, no-store, stats rendered, no trashed titles leaked.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author/stats")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let cache_control = res
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            cache_control.contains("no-store"),
+            "cache-control: {cache_control}"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("Writing statistics"));
+        assert!(html.contains("Visible Work Alpha"));
+        assert!(html.contains("Current corpus words"));
+        assert!(!html.contains("TRASHED_WORK_SECRET_TITLE"));
+        assert!(!html.contains("TRASHED_TEXT_SECRET_BODY"));
+        assert!(
+            html.contains("<p class=\"stats-big\">4</p>"),
+            "corpus words should count the 4-word current revision"
+        );
+        let _ = work.id;
     }
 }

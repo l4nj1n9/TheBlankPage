@@ -14,5 +14,6 @@ pub mod performance_store;
 pub mod push;
 pub mod rate_limit;
 pub mod routes;
+pub mod stats;
 
 pub use config::Config;
