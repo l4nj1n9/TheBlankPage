@@ -5,7 +5,7 @@
   <p class="eyebrow">Author · Statistics</p>
   <h1>Writing statistics</h1>
   <p class="lede">Editorial corpus, revision cadence and live-performance activity.</p>
-  <p class="muted">All calendar days are UTC. Items in Trash are excluded from active metrics. <a href="/author">Back to dashboard</a></p>
+  <p class="muted">All calendar days use the site timezone: {{ s.timezone_label }}. Items in Trash are excluded from active metrics. <a href="/author">Back to dashboard</a></p>
 </section>
 
 {% if s.works_count == 0 && s.perf_sessions_total == 0 %}
@@ -58,7 +58,7 @@
     <article class="status-card">
       <h3>Current streak</h3>
       <p class="stats-big">{{ s.current_streak }} <span class="stats-unit">day{% if s.current_streak != 1 %}s{% endif %}</span></p>
-      <p class="muted">Consecutive active UTC days (today or ending yesterday)</p>
+      <p class="muted">Consecutive active days in {{ s.timezone_label }} (today or ending yesterday)</p>
     </article>
     <article class="status-card">
       <h3>Longest streak</h3>
@@ -93,13 +93,13 @@
   </div>
 
   <div class="form-card stats-chart-card">
-    <h3>Words added per day — last 30 UTC days</h3>
+    <h3>Words added per day — last 30 days ({{ s.timezone_label }})</h3>
     {% if s.max_day_words > 0 %}
     <p class="muted">Peak: {{ s.max_day_words }} words added in a single day. Exact figures in the daily table below.</p>
     {% else %}
     <p class="muted">No net word gains recorded on new revisions in the last 30 days.</p>
     {% endif %}
-    <div class="stats-bars" role="list" aria-label="Words added per UTC day over the last 30 days">
+    <div class="stats-bars" role="list" aria-label="Words added per day over the last 30 days ({{ s.timezone_label }})">
       {% for d in s.daily %}
       <div class="stats-bar-col" role="listitem" tabindex="0" title="{{ d.date }}: {{ d.words_added }} words added · {{ d.revisions }} revision(s)" aria-label="{{ d.date }}: {{ d.words_added }} words added">
         <div class="stats-bar-track">
@@ -116,7 +116,7 @@
       <div class="stats-table-wrap">
         <table class="stats-table">
           <thead>
-            <tr><th scope="col">Date (UTC)</th><th scope="col">Words added</th><th scope="col">Revisions</th><th scope="col">Sessions started</th><th scope="col">Characters typed live</th></tr>
+            <tr><th scope="col">Date ({{ s.timezone_label }})</th><th scope="col">Words added</th><th scope="col">Revisions</th><th scope="col">Sessions started</th><th scope="col">Characters typed live</th></tr>
           </thead>
           <tbody>
             {% for d in s.daily %}

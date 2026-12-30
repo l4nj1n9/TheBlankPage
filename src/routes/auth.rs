@@ -248,13 +248,7 @@ pub async fn setup_post(
     };
     let timezone_raw = form.timezone.clone().unwrap_or_else(|| "UTC".into());
     let tz = timezone_raw.trim().to_string();
-    let tz_ok = tz == "UTC"
-        || (tz.contains('/')
-            && tz.split('/').all(|p| {
-                !p.is_empty()
-                    && p.chars()
-                        .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-' || c == '+')
-            }));
+    let tz_ok = crate::tz::exists(&tz);
     if username.is_empty()
         || form.password.len() < 8
         || form.password.len() > 1024

@@ -4,7 +4,8 @@
 //! - "Active" library items exclude anything in Trash (`deleted_at` set, or performance
 //!   `status = 'trashed'` / `trashed_at` set). Revisions of non-active texts are excluded.
 //! - Word counts use `split_whitespace()` so totals match performance page word counts.
-//! - All calendar days and daily buckets are UTC days (consistent with `format_display`).
+//! - All calendar days and daily buckets are local days in the configured site timezone
+//!   (`tz`, UTC by default, consistent with `datetime::format_display_tz`).
 //! - "Words added" (gross) sums positive word-count deltas between consecutive revisions
 //!   of each text (creation of a text counts from 0) for revisions created in the window.
 //! - "Net change" (30d) sums, per text, `current_revision_words - words_at_window_start`
@@ -20,7 +21,7 @@ use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
-use time::{Date, Duration, OffsetDateTime, UtcOffset};
+use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime, Time};
 
 #[derive(Debug, Clone)]
 pub struct WorkInput {
@@ -179,6 +180,7 @@ pub struct AuthorStats {
 
     pub work_rows: Vec<WorkStat>,
     pub top_texts: Vec<TextStat>,
+    pub timezone_label: String,
 }
 
 /// Count words consistently with performance pages (`split_whitespace`).
@@ -236,8 +238,8 @@ fn parse_ts(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &Rfc3339).ok()
 }
 
-fn utc_date(ts: &str) -> Option<Date> {
-    parse_ts(ts).map(|dt| dt.to_offset(UtcOffset::UTC).date())
+fn local_date(ts: &str, tz: &crate::tz::Tz) -> Option<Date> {
+    parse_ts(ts).map(|dt| tz.to_local(dt).date())
 }
 
 #[derive(Deserialize)]
@@ -374,8 +376,9 @@ pub fn compute_author_stats(
     input: &StatsInput,
     now: OffsetDateTime,
     time_format: &str,
+    tz: &crate::tz::Tz,
 ) -> AuthorStats {
-    let today = now.to_offset(UtcOffset::UTC).date();
+    let today = tz.to_local(now).date();
     let start30 = today - Duration::days(29);
     let start7 = today - Duration::days(6);
     let date_fmt = format_description!("[year]-[month]-[day]");
@@ -407,7 +410,7 @@ pub fn compute_author_stats(
             words: count_words(&r.content_text) as i64,
             chars: r.content_text.chars().count() as i64,
             ts: parse_ts(&r.created_at),
-            day: utc_date(&r.created_at),
+            day: local_date(&r.created_at, tz),
         });
         revs_by_text.entry(r.text_id.as_str()).or_default().push(i);
     }
@@ -481,8 +484,10 @@ pub fn compute_author_stats(
         }
 
         // Revisions-per-work aggregates (computed once per work below via text groupings).
-        // Words at start of 30d window: latest revision created before start30 (midnight UTC).
-        let window_start_ts = start30.midnight().assume_utc();
+        // Words at start of 30d window: latest revision before start30 midnight in site timezone.
+        let window_start_ts = tz
+            .local_to_utc(PrimitiveDateTime::new(start30, Time::MIDNIGHT))
+            .unwrap_or_else(|| start30.midnight().assume_utc());
         let mut words_at_window_start = 0i64;
         for i in indices {
             if metas[*i].ts.map(|ts| ts < window_start_ts).unwrap_or(false) {
@@ -569,7 +574,11 @@ pub fn compute_author_stats(
                 }
             }
         }
-        if let Some(start_day) = p.actual_started_at.as_deref().and_then(utc_date) {
+        if let Some(start_day) = p
+            .actual_started_at
+            .as_deref()
+            .and_then(|s| local_date(s, tz))
+        {
             if start_day >= start30 && start_day <= today {
                 if let Some(slot) = day_index.get(&start_day).and_then(|ix| daily.get_mut(*ix)) {
                     slot.sessions += 1;
@@ -606,7 +615,7 @@ pub fn compute_author_stats(
     let mut pasted_chars_total = 0i64;
     let mut text_events_total = 0i64;
     for e in &input.events {
-        let day = utc_date(&e.recorded_at);
+        let day = local_date(&e.recorded_at, tz);
         match e.kind.as_str() {
             "text_insert" => {
                 let n = payload_text_chars(&e.payload);
@@ -715,7 +724,7 @@ pub fn compute_author_stats(
                 last_activity: last_ts
                     .map(|ts| {
                         ts.format(&Rfc3339)
-                            .map(|s| crate::datetime::format_display(&s, time_format))
+                            .map(|s| crate::datetime::format_display_tz(&s, time_format, tz))
                             .unwrap_or_default()
                     })
                     .unwrap_or_default(),
@@ -841,6 +850,7 @@ pub fn compute_author_stats(
 
         work_rows,
         top_texts,
+        timezone_label: tz.name.clone(),
     }
 }
 
@@ -919,7 +929,7 @@ mod tests {
             ));
         }
         let now = OffsetDateTime::parse("2026-12-30T08:00:00Z", &Rfc3339).unwrap();
-        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm");
+        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
         assert_eq!(
             s.current_streak, 2,
             "Dec 28 + Dec 29 streak still alive on morning of Dec 30"
@@ -935,7 +945,7 @@ mod tests {
             "public",
             "2026-12-30T07:00:00Z",
         ));
-        let s2 = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm");
+        let s2 = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
         assert_eq!(s2.current_streak, 3);
 
         // Dec 20..=23 plus existing Dec 24, 25 form a 6-day run (Dec 20 through Dec 25).
@@ -949,7 +959,7 @@ mod tests {
                 &format!("2026-12-{day:02}T10:00:00Z"),
             ));
         }
-        let s3 = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm");
+        let s3 = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
         assert_eq!(s3.longest_streak, 6);
     }
 
@@ -1035,7 +1045,7 @@ mod tests {
         input.trashed_performances = 2;
         input.trashed_revisions = 4;
 
-        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm");
+        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
         assert_eq!(s.works_count, 2);
         assert_eq!(s.works_public, 1);
         assert_eq!(s.texts_count, 2, "orphan text of trashed work excluded");
@@ -1177,7 +1187,7 @@ mod tests {
             recorded_at: "2026-12-30T08:00:05Z".into(),
         });
 
-        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm");
+        let s = compute_author_stats(&input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
         assert_eq!(s.perf_sessions_total, 6);
         assert_eq!(s.perf_completed, 3);
         assert_eq!(s.perf_scheduled, 1);
@@ -1213,6 +1223,75 @@ mod tests {
         // Active day today from text_insert events -> current streak >= 1 even without revisions.
         assert_eq!(s.current_streak, 1);
         assert_eq!(s.active_days_30, 1);
+    }
+
+    #[test]
+    fn day_buckets_and_streaks_follow_configured_timezone() {
+        let paris = crate::tz::get("Europe/Paris");
+        assert_eq!(paris.name, "Europe/Paris");
+        // 23:30 UTC on Dec 29 is 00:30 CET on Dec 30 in Paris.
+        let mut input = StatsInput::default();
+        input.works.push(WorkInput {
+            id: "w".into(),
+            title: "W".into(),
+            visibility: "private".into(),
+        });
+        input.texts.push(TextInput {
+            id: "t".into(),
+            work_id: "w".into(),
+            title: "T".into(),
+            visibility: "private".into(),
+            current_revision_id: Some("r1".into()),
+        });
+        input.revisions.push(rev(
+            "r1",
+            "t",
+            "one two three",
+            "manual",
+            "private",
+            "2026-12-29T23:30:00Z",
+        ));
+
+        // `now` = Dec 30 23:30 UTC = Dec 31 00:30 CET in Paris.
+        let now_utc = OffsetDateTime::parse("2026-12-30T23:30:00Z", &Rfc3339).unwrap();
+        let s_utc = compute_author_stats(&input, now_utc, "iso", &crate::tz::Tz::utc());
+        assert_eq!(s_utc.daily[29].date, "2026-12-30");
+        assert_eq!(
+            s_utc
+                .daily
+                .iter()
+                .find(|d| d.date == "2026-12-29")
+                .unwrap()
+                .words_added,
+            3
+        );
+        assert_eq!(s_utc.timezone_label, "UTC");
+
+        let s_paris = compute_author_stats(&input, now_utc, "iso", &paris);
+        assert_eq!(s_paris.timezone_label, "Europe/Paris");
+        assert_eq!(
+            s_paris.daily[29].date, "2026-12-31",
+            "local Paris day is already Dec 31"
+        );
+        let local_dec30 = s_paris
+            .daily
+            .iter()
+            .find(|d| d.date == "2026-12-30")
+            .unwrap();
+        assert_eq!(
+            local_dec30.words_added, 3,
+            "23:30Z Dec 29 revision falls on Dec 30 in Paris"
+        );
+        assert_eq!(
+            s_paris
+                .daily
+                .iter()
+                .find(|d| d.date == "2026-12-29")
+                .unwrap()
+                .words_added,
+            0
+        );
+        assert_eq!(s_paris.active_days_30, 1);
     }
 
     #[tokio::test]
@@ -1383,7 +1462,12 @@ mod tests {
                 .any(|e| e.payload.contains("SECRET_TRASH"))
         );
 
-        let stats = compute_author_stats(&input, OffsetDateTime::now_utc(), "YYYY-MM-DD HH:mm");
+        let stats = compute_author_stats(
+            &input,
+            OffsetDateTime::now_utc(),
+            "YYYY-MM-DD HH:mm",
+            &crate::tz::Tz::utc(),
+        );
         assert_eq!(stats.typed_chars_total, 5);
         assert_eq!(stats.corpus_words, 0);
     }

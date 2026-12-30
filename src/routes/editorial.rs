@@ -794,11 +794,12 @@ pub async fn public_text_page(State(state): State<AppState>, Path(id): Path<Stri
     } else {
         String::new()
     };
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let items = revisions
         .into_iter()
         .map(|r| {
-            let created_at_display = crate::datetime::format_display(&r.created_at, &time_format);
+            let created_at_display =
+                crate::datetime::format_display_tz(&r.created_at, &time_format, &tz);
             PublicRevisionItem {
                 id: r.id,
                 text_id: text.id.clone(),
@@ -913,8 +914,8 @@ pub async fn public_revision_page(
             Ok(_) => String::new(),
             Err(e) => return ise(e),
         };
-    let time_format = crate::datetime::load_time_format(&state.db).await;
-    let created_at_display = crate::datetime::format_display(&rev.created_at, &time_format);
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
+    let created_at_display = crate::datetime::format_display_tz(&rev.created_at, &time_format, &tz);
     html(PublicRevisionTemplate {
         title: format!("{} — revision", text.title),
         text_id: text.id,
@@ -1235,6 +1236,7 @@ fn build_compare_template(
     csrf_token: String,
     show_repo_link: bool,
     time_format: &str,
+    tz: &crate::tz::Tz,
 ) -> Result<CompareRevisionsTemplate, ()> {
     let (back_url, base_url) = if is_author {
         (
@@ -1249,7 +1251,7 @@ fn build_compare_template(
     };
 
     let label_for = |r: &crate::editorial::Revision| -> String {
-        let formatted = crate::datetime::format_display(&r.created_at, time_format);
+        let formatted = crate::datetime::format_display_tz(&r.created_at, time_format, tz);
         let when = if formatted.is_empty() {
             r.created_at.clone()
         } else {
@@ -1393,7 +1395,7 @@ pub async fn author_compare_revisions(
         .flatten()
         .map(|w| w.title)
         .unwrap_or_default();
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let default_to = text.current_revision_id.as_deref();
     let tpl = match build_compare_template(
         &text.id,
@@ -1407,6 +1409,7 @@ pub async fn author_compare_revisions(
         csrf.clone(),
         crate::routes::settings::show_repo_link(&state.db).await,
         &time_format,
+        &tz,
     ) {
         Ok(t) => t,
         Err(()) => return not_found(),
@@ -1457,7 +1460,7 @@ pub async fn public_compare_revisions(
         .flatten()
         .map(|w| w.title)
         .unwrap_or_default();
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let default_to = current_rev
         .as_ref()
         .map(|r| r.id.as_str())
@@ -1474,6 +1477,7 @@ pub async fn public_compare_revisions(
         String::new(),
         crate::routes::settings::show_repo_link(&state.db).await,
         &time_format,
+        &tz,
     ) {
         Ok(t) => t,
         Err(()) => return not_found(),

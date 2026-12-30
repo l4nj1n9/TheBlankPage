@@ -64,12 +64,12 @@ pub async fn home(
 
     let csrf =
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let next_when_iso = next
         .as_ref()
         .and_then(|p| p.planned_start_at.clone())
         .unwrap_or_default();
-    let next_when = crate::datetime::format_display(&next_when_iso, &time_format);
+    let next_when = crate::datetime::format_display_tz(&next_when_iso, &time_format, &tz);
     let template = HomeTemplate {
         title: "The Blank Page",
         live_title: live.as_ref().map(|p| p.title.clone()).unwrap_or_default(),
@@ -83,7 +83,7 @@ pub async fn home(
             .into_iter()
             .map(|p| {
                 let when_iso = p.actual_ended_at.or(p.planned_start_at).unwrap_or_default();
-                let when = crate::datetime::format_display(&when_iso, &time_format);
+                let when = crate::datetime::format_display_tz(&when_iso, &time_format, &tz);
                 RecentItem {
                     id: p.id,
                     title: p.title,

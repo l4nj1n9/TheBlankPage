@@ -16,6 +16,7 @@ struct NewPerformanceTemplate {
     texts: Vec<TextOption>,
     csrf_token: String,
     show_repo_link: bool,
+    timezone_name: String,
 }
 
 struct TextOption {
@@ -65,6 +66,7 @@ pub async fn new_performance_page(
                 texts,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+                timezone_name: crate::tz::load_site_timezone(&state.db).await.name.clone(),
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),
@@ -96,6 +98,7 @@ pub struct NewPerformanceForm {
     pub description: Option<String>,
     pub text_id: Option<String>,
     pub planned_start_at: Option<String>,
+    pub planned_start_local: Option<String>,
     pub planned_start_date: Option<String>,
     pub planned_start_time: Option<String>,
     pub planned_duration_minutes: Option<String>,
@@ -140,26 +143,59 @@ pub async fn create_performance(
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
     let start_now = false; // "Start now" removed from UI; keep field parsing harmless.
+    let site_tz = crate::tz::load_site_timezone(&state.db).await;
+    let planned_local = empty_to_none(form.planned_start_local);
     let mut planned_start_at = empty_to_none(form.planned_start_at);
     let planned_date = empty_to_none(form.planned_start_date);
     let planned_time = empty_to_none(form.planned_start_time);
+
+    // Preferred input: wall-clock `datetime-local` interpreted in the configured site timezone.
+    if let Some(local) = planned_local {
+        match crate::tz::parse_local_to_utc_rfc3339(&local, &site_tz) {
+            Some(utc_iso) => planned_start_at = Some(utc_iso),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "invalid planned_start_local (expected YYYY-MM-DDTHH:MM)",
+                )
+                    .into_response();
+            }
+        }
+    }
+
     if planned_start_at.is_none() {
         if let Some(t) = planned_time.clone() {
-            let d = planned_date
-                .clone()
-                .unwrap_or_else(|| time::OffsetDateTime::now_utc().date().to_string());
+            let d = planned_date.clone().unwrap_or_else(|| {
+                time::OffsetDateTime::now_utc()
+                    .to_offset(time::UtcOffset::UTC)
+                    .date()
+                    .to_string()
+            });
             planned_start_at = Some(format!("{d}T{t}"));
         } else if let Some(d) = planned_date.clone() {
-            // date only: default to 00:00
+            // date only: default to 00:00 in site timezone
             planned_start_at = Some(format!("{d}T00:00"));
         }
     }
-    // datetime-local comes as YYYY-MM-DDTHH:MM; normalize to RFC3339 (UTC assumed for now).
+
+    // Normalize `planned_start_at`:
+    // - RFC3339 with explicit offset/Z -> validate and convert to UTC;
+    // - bare local `YYYY-MM-DDTHH:MM[:SS]` (no offset) -> interpret in site timezone.
     if let Some(ref v) = planned_start_at {
-        if v.len() == 16 && v.chars().nth(10) == Some('T') {
-            planned_start_at = Some(format!("{v}:00Z"));
-        } else if v.len() == 19 && v.chars().nth(10) == Some('T') {
-            planned_start_at = Some(format!("{v}Z"));
+        if let Ok(dt) =
+            time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc3339)
+        {
+            let utc = dt.to_offset(time::UtcOffset::UTC);
+            planned_start_at = utc
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok();
+            if planned_start_at.is_none() {
+                return (StatusCode::BAD_REQUEST, "invalid planned_start_at").into_response();
+            }
+        } else if let Some(utc_iso) = crate::tz::parse_local_to_utc_rfc3339(v, &site_tz) {
+            planned_start_at = Some(utc_iso);
+        } else {
+            return (StatusCode::BAD_REQUEST, "invalid planned_start_at").into_response();
         }
     }
     let scheduled = if start_now {
@@ -233,11 +269,11 @@ pub async fn create_performance(
                 let base =
                     crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers)
                         .await;
-                let time_format = crate::datetime::load_time_format(&state.db).await;
+                let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
                 let when = perf
                     .planned_start_at
                     .as_deref()
-                    .map(|s| crate::datetime::format_display(s, &time_format))
+                    .map(|s| crate::datetime::format_display_tz(s, &time_format, &tz))
                     .unwrap_or_else(|| "to be announced".into());
                 let body = format!(
                     "A performance is scheduled/published: {}\nWhen: {}\n\nView: {}/performances/{}",
@@ -746,7 +782,7 @@ pub async fn performances_page(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let is_author = crate::auth::check_auth(&state, &headers).await.is_ok();
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -780,7 +816,7 @@ pub async fn performances_page(
             let start_at_display = if start_at.is_empty() {
                 String::new()
             } else {
-                crate::datetime::format_display(&start_at, &time_format)
+                crate::datetime::format_display_tz(&start_at, &time_format, &tz)
             };
             let can_replay = status == "active" || status == "completed";
             PerformanceListItem {
@@ -831,13 +867,13 @@ pub async fn author_performances_page(
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let items = perfs
         .into_iter()
         .map(|p| {
             let status = p.status.as_str().to_string();
             let start_at = p.planned_start_at.unwrap_or_default();
-            let start_at_display = crate::datetime::format_display(&start_at, &time_format);
+            let start_at_display = crate::datetime::format_display_tz(&start_at, &time_format, &tz);
             let can_replay = status == "active" || status == "completed";
             PerformanceListItem {
                 id: p.id,
@@ -991,22 +1027,22 @@ pub async fn performance_page(
         (String::new(), String::new())
     };
 
-    let time_format = crate::datetime::load_time_format(&state.db).await;
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
     let start_at = perf.planned_start_at.clone().unwrap_or_default();
     let start_at_display = if start_at.is_empty() {
         String::new()
     } else {
-        crate::datetime::format_display(&start_at, &time_format)
+        crate::datetime::format_display_tz(&start_at, &time_format, &tz)
     };
     let end_at_display = if end_at.is_empty() {
         String::new()
     } else {
-        crate::datetime::format_display(&end_at, &time_format)
+        crate::datetime::format_display_tz(&end_at, &time_format, &tz)
     };
     let ended_at_display = perf
         .actual_ended_at
         .as_deref()
-        .map(|s| crate::datetime::format_display(s, &time_format))
+        .map(|s| crate::datetime::format_display_tz(s, &time_format, &tz))
         .unwrap_or_default();
     let can_subscribe = perf.status == crate::performance::PerformanceStatus::Scheduled
         && performance_store::is_public_performance(&perf);
@@ -1134,17 +1170,14 @@ struct AuthorPerfListTemplate {
     performances: Vec<AuthorPerfListItem>,
     csrf_token: String,
     show_repo_link: bool,
+    tz_label: String,
 }
 
-fn split_dt(s: &Option<String>) -> (String, String) {
-    let Some(v) = s.clone() else {
+fn split_dt_tz(s: &Option<String>, tz: &crate::tz::Tz) -> (String, String) {
+    let Some(v) = s.as_deref() else {
         return (String::new(), String::new());
     };
-    if let Some((d, t)) = v.split_once('T') {
-        let t = t.trim_end_matches('Z').chars().take(5).collect::<String>();
-        return (d.to_string(), t);
-    }
-    (v, String::new())
+    crate::tz::to_local_date_and_hm(v, tz)
 }
 
 pub async fn author_upcoming_performances_page(
@@ -1156,6 +1189,7 @@ pub async fn author_upcoming_performances_page(
     }
     let csrf =
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let tz = crate::tz::load_site_timezone(&state.db).await;
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -1165,7 +1199,7 @@ pub async fn author_upcoming_performances_page(
         .filter(|p| matches!(p.status.as_str(), "draft" | "scheduled" | "active"))
         .map(|p| {
             let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
-            let (date, time) = split_dt(&p.planned_start_at);
+            let (date, time) = split_dt_tz(&p.planned_start_at, &tz);
             AuthorPerfListItem {
                 id: p.id,
                 title: p.title,
@@ -1193,6 +1227,7 @@ pub async fn author_upcoming_performances_page(
                 performances: items,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+                tz_label: tz.name.clone(),
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),
@@ -1210,6 +1245,7 @@ pub async fn author_past_performances_page(
     }
     let csrf =
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let tz = crate::tz::load_site_timezone(&state.db).await;
     let perfs = match performance_store::list_performances(&state.db).await {
         Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -1219,7 +1255,10 @@ pub async fn author_past_performances_page(
         .filter(|p| matches!(p.status.as_str(), "completed" | "cancelled" | "trashed"))
         .map(|p| {
             let planned_start_at = p.planned_start_at.clone().unwrap_or_default();
-            let (date, time) = split_dt(&p.actual_ended_at.clone().or(p.planned_start_at.clone()));
+            let (date, time) = split_dt_tz(
+                &p.actual_ended_at.clone().or(p.planned_start_at.clone()),
+                &tz,
+            );
             AuthorPerfListItem {
                 id: p.id,
                 title: p.title,
@@ -1247,6 +1286,7 @@ pub async fn author_past_performances_page(
                 performances: items,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+                tz_label: tz.name.clone(),
             }
             .render()
             .unwrap_or_else(|_| "template error".into()),

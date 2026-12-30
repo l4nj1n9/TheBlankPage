@@ -4726,4 +4726,240 @@ mod tests {
         );
         let _ = work.id;
     }
+
+    #[tokio::test]
+    async fn configured_timezone_converts_local_inputs_and_formats_public_dates() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE site_settings SET timezone='Europe/Paris', time_format='YYYY-MM-DD HH:mm' WHERE id=1")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let cookie = format!("tbp_author={token}; tbp_csrf={csrf}");
+        let app = test_router(state.clone());
+
+        let post_perf = |body: String| {
+            let app = app.clone();
+            let cookie = cookie.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/performances")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", cookie)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        // 1) Summer local wall time 18:00 in Europe/Paris (CEST = UTC+2) -> 16:00 UTC.
+        let b1 = format!(
+            "title=Summer+Paris&planned_start_local=2027-07-14T18:00&planned_duration_minutes=60&published=true&visibility=public&csrf_token={csrf}"
+        );
+        let r1 = post_perf(b1).await;
+        assert_eq!(r1.status(), StatusCode::SEE_OTHER);
+
+        // 2) Winter local wall time 18:00 in Europe/Paris (CET = UTC+1) -> 17:00 UTC.
+        let b2 = format!(
+            "title=Winter+Paris&planned_start_local=2027-01-10T18:00&planned_duration_minutes=60&published=true&visibility=public&csrf_token={csrf}"
+        );
+        let r2 = post_perf(b2).await;
+        assert_eq!(r2.status(), StatusCode::SEE_OTHER);
+
+        // 3) Bare legacy planned_start_at without offset is also interpreted in site timezone.
+        let b3 = format!(
+            "title=Bare+Legacy&planned_start_at=2027-07-15T18:00&planned_duration_minutes=&published=false&visibility=private&csrf_token={csrf}"
+        );
+        assert_eq!(post_perf(b3).await.status(), StatusCode::SEE_OTHER);
+
+        // 4) Explicit RFC3339 offset is honored as-is (converted to UTC).
+        let b4 = format!(
+            "title=Explicit+Offset&planned_start_at=2027-07-15T18%3A00%3A00%2B02%3A00&planned_duration_minutes=&published=false&visibility=private&csrf_token={csrf}"
+        );
+        assert_eq!(post_perf(b4).await.status(), StatusCode::SEE_OTHER);
+
+        // 5) Malformed calendar date is rejected with 400 (never silently dropped).
+        let b5 = format!("title=Bad+Date&planned_start_local=2027-02-30T10:00&csrf_token={csrf}");
+        assert_eq!(post_perf(b5).await.status(), StatusCode::BAD_REQUEST);
+        let b6 = format!("title=Bad+Text&planned_start_local=not-a-datetime&csrf_token={csrf}");
+        assert_eq!(post_perf(b6).await.status(), StatusCode::BAD_REQUEST);
+
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT title, planned_start_at FROM performances WHERE title IN ('Summer Paris','Winter Paris','Bare Legacy','Explicit Offset')",
+        )
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+        let get_p = |t: &str| {
+            rows.iter()
+                .find(|(title, _)| title == t)
+                .and_then(|(_, s)| s.as_deref())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert_eq!(get_p("Summer Paris"), "2027-07-14T16:00:00Z");
+        assert_eq!(get_p("Winter Paris"), "2027-01-10T17:00:00Z");
+        assert_eq!(get_p("Bare Legacy"), "2027-07-15T16:00:00Z");
+        assert_eq!(get_p("Explicit Offset"), "2027-07-15T16:00:00Z");
+
+        // Public listing shows local Paris time with abbreviation (CEST/CET), not raw UTC.
+        let pub_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/performances")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pub_list.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(pub_list.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            html.contains("2027-07-14 18:00 CEST"),
+            "expected CEST in public list: {html}"
+        );
+        assert!(
+            html.contains("2027-01-10 18:00 CET"),
+            "expected CET in public list: {html}"
+        );
+        assert!(
+            !html.contains("2027-07-14 16:00"),
+            "must not show raw UTC hour for CEST"
+        );
+
+        // Author upcoming list shows local date and time columns and timezone label.
+        let upcoming = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author/performances/upcoming")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upcoming.status(), StatusCode::OK);
+        let u_html = String::from_utf8(
+            axum::body::to_bytes(upcoming.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(u_html.contains("Dates and times shown in Europe/Paris."));
+        assert!(u_html.contains("2027-07-14"));
+        assert!(u_html.contains("18:00"));
+    }
+
+    #[tokio::test]
+    async fn settings_validates_timezone_existence_and_stats_labels_use_it() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-test-token";
+        let cookie = format!("tbp_author={token}; tbp_csrf={csrf}");
+        let app = test_router(state.clone());
+
+        let settings_body = |tz: &str| {
+            format!(
+                "csrf_token={csrf}&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&time_format=iso&timezone={tz}&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls&new_revision_default_visibility=inherit_text"
+            )
+        };
+
+        // Nonexistent zone (syntax-valid but not in IANA db) and traversal are both refused.
+        for bad in ["Mars%2FOlympus", "..%2F..%2Fetc%2Fpasswd", "Foo%2FBar"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/author/settings")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", &cookie)
+                        .body(Body::from(settings_body(bad)))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                res.headers().get("location").unwrap().to_str().unwrap(),
+                "/author/settings?err=tz"
+            );
+        }
+        let tz_now: String = sqlx::query_scalar("SELECT timezone FROM site_settings WHERE id=1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(tz_now, "UTC");
+
+        // Valid IANA zone saves and applies to /author/stats labels.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/settings")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", &cookie)
+                    .body(Body::from(settings_body("America%2FNew_York")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            "/author/settings?saved=1"
+        );
+
+        let stats = app
+            .oneshot(
+                Request::builder()
+                    .uri("/author/stats")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(stats.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("All calendar days use the site timezone: America/New_York."));
+    }
 }

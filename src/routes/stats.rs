@@ -26,9 +26,13 @@ pub async fn author_stats_page(State(state): State<AppState>, headers: HeaderMap
             return (StatusCode::INTERNAL_SERVER_ERROR, "statistics unavailable").into_response();
         }
     };
-    let time_format = crate::datetime::load_time_format(&state.db).await;
-    let stats =
-        crate::stats::compute_author_stats(&input, time::OffsetDateTime::now_utc(), &time_format);
+    let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
+    let stats = crate::stats::compute_author_stats(
+        &input,
+        time::OffsetDateTime::now_utc(),
+        &time_format,
+        &tz,
+    );
     let tpl = StatsPageTemplate {
         title: "Statistics".to_string(),
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,

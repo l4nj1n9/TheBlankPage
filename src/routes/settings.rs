@@ -244,13 +244,7 @@ pub async fn save(
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
     let tz = form.timezone.trim().to_string();
-    let tz_ok = tz == "UTC"
-        || tz.split('/').all(|p| {
-            !p.is_empty()
-                && p.chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-' || c == '+')
-        }) && tz.contains('/');
-    if !tz_ok {
+    if !crate::tz::exists(&tz) {
         return Redirect::to("/author/settings?err=tz").into_response();
     }
     let show_repo_link: i64 = if form.show_repo_link.as_deref() == Some("true") {

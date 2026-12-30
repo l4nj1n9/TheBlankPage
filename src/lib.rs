@@ -15,5 +15,6 @@ pub mod push;
 pub mod rate_limit;
 pub mod routes;
 pub mod stats;
+pub mod tz;
 
 pub use config::Config;
