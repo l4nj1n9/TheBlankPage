@@ -367,7 +367,6 @@ mod tests {
                 port: 3000,
                 database_url: "sqlite::memory:".into(),
                 static_dir: "static".into(),
-                unbounded_disconnect_grace_seconds: 120,
                 cookie_secure: false,
                 trust_proxy: false,
                 public_base_url: None,
@@ -1111,6 +1110,7 @@ mod tests {
             seq: 0,
             t_ms: 10,
             client_ts_ms: None,
+            client_seq: None,
             kind: crate::events::EventKind::TextInsert,
             payload: crate::events::EventPayload::TextInsert {
                 pos: 0,
@@ -1193,6 +1193,7 @@ mod tests {
             seq: 0,
             t_ms: 10,
             client_ts_ms: None,
+            client_seq: None,
             kind: crate::events::EventKind::TextInsert,
             payload: crate::events::EventPayload::TextInsert {
                 pos: 0,
@@ -1352,8 +1353,10 @@ mod tests {
             .await;
         let mut caught_text = String::new();
         while caught_text != "hello" {
-            let msg = spectator.recv_json().await;
-            assert_eq!(msg["type"], "event");
+            let msg = spectator.recv_json_timeout().await;
+            if msg["type"] != "event" {
+                continue; // spectator-count frames can arrive alongside event frames
+            }
             caught_text = msg["event"]["payload"]["text"]
                 .as_str()
                 .unwrap_or_default()
@@ -1365,9 +1368,13 @@ mod tests {
             .send_text(r#"{"type":"author_event","payload":{"type":"text_insert","pos":5,"text":" world"}}"#)
             .await;
         assert_eq!(author.recv_json().await["type"], "ack");
-        let live = spectator.recv_json().await;
-        assert_eq!(live["type"], "event");
-        assert_eq!(live["event"]["payload"]["text"], " world");
+        loop {
+            let live = spectator.recv_json_timeout().await;
+            if live["type"] == "event" {
+                assert_eq!(live["event"]["payload"]["text"], " world");
+                break;
+            }
+        }
     }
 
     #[tokio::test]
@@ -1484,7 +1491,8 @@ mod tests {
         let hello = author.recv_json().await;
         assert_eq!(hello["type"], "hello_ack");
 
-        let msg = r#"{"type":"author_event","event_id":"e1","payload":{"type":"editor_start"}}"#;
+        let msg =
+            r#"{"type":"author_event","event_id":"e1","payload":{"type":"cursor_move","pos":0}}"#;
         author.send_text(msg).await;
         let ack1 = author.recv_json().await;
         author.send_text(msg).await;
@@ -1501,6 +1509,321 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    async fn start_public_perf_with_author(
+        state: &crate::live::AppState,
+    ) -> (String, crate::performance::Performance) {
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Live".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        (token, perf)
+    }
+
+    async fn author_ws_hello(
+        port: u16,
+        log_id: &str,
+        token: &str,
+    ) -> (ws_harness::WsClient, serde_json::Value) {
+        let cookie = format!("tbp_author={token}");
+        let mut author = ws_harness::WsClient::connect(port, log_id, Some(&cookie)).await;
+        author
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        let ack = author.recv_json_timeout().await;
+        assert_eq!(ack["type"], "hello_ack", "expected hello_ack, got {ack}");
+        (author, ack)
+    }
+
+    #[tokio::test]
+    async fn ws_validates_client_seq_utf16_payloads_and_acks_idempotently() {
+        let state = ws_harness::test_state().await;
+        let (token, perf) = start_public_perf_with_author(&state).await;
+        let port = ws_harness::spawn_server(state.clone()).await;
+        let (mut author, hello) = author_ws_hello(port, &perf.log_id, &token).await;
+        assert_eq!(hello["last_seq"], 0); // editor_start at seq 0
+        assert!(hello["last_client_seq"].is_null());
+
+        // Valid insert with client_seq 0: "A🙂B" has UTF-16 length 4.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-cs0","client_seq":0,"client_ts_ms":11,"payload":{"type":"text_insert","pos":0,"text":"A🙂B"}}"#,
+            )
+            .await;
+        let ack0 = author.recv_json_timeout().await;
+        assert_eq!(ack0["type"], "ack", "ack0={ack0}");
+        assert_eq!(ack0["seq"], 1);
+        assert_eq!(ack0["client_seq"], 0);
+        assert!(ack0["t_ms"].as_u64().is_some());
+
+        // Exact retry with same event_id (even before client_seq check) is idempotent.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-cs0","client_seq":0,"payload":{"type":"text_insert","pos":0,"text":"A🙂B"}}"#,
+            )
+            .await;
+        let retry = author.recv_json_timeout().await;
+        assert_eq!(retry["type"], "ack");
+        assert_eq!(retry["seq"], 1);
+
+        // Gap in client_seq (expected 1, got 5) is rejected with correlated ids and not persisted.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-gap","client_seq":5,"payload":{"type":"text_insert","pos":0,"text":"x"}}"#,
+            )
+            .await;
+        let gap_err = author.recv_json_timeout().await;
+        assert_eq!(gap_err["type"], "error");
+        assert_eq!(gap_err["client_seq"], 5);
+        assert_eq!(gap_err["event_id"], "e-gap");
+        assert!(gap_err["message"].as_str().unwrap().contains("gap"));
+
+        // Offset 2 splits the surrogate pair of 🙂 (at UTF-16 indices 1..3, so 2 is inside it).
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-surrogate","client_seq":1,"payload":{"type":"text_insert","pos":2,"text":"!"}}"#,
+            )
+            .await;
+        let sur_err = author.recv_json_timeout().await;
+        assert_eq!(sur_err["type"], "error");
+        assert_eq!(sur_err["client_seq"], 1);
+        assert_eq!(sur_err["event_id"], "e-surrogate");
+
+        // Rejected client_seq 1 was NOT consumed: client can retry expected client_seq 1 cleanly.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-cs1","client_seq":1,"payload":{"type":"text_insert","pos":3,"text":"!"}}"#,
+            )
+            .await;
+        let ack1 = author.recv_json_timeout().await;
+        assert_eq!(ack1["type"], "ack", "ack1={ack1}");
+        assert_eq!(ack1["seq"], 2);
+        assert_eq!(ack1["client_seq"], 1);
+
+        // Out-of-order old client_seq with a fresh event_id is rejected as duplicate/out-of-order.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-old","client_seq":1,"payload":{"type":"cursor_move","pos":0}}"#,
+            )
+            .await;
+        let old_err = author.recv_json_timeout().await;
+        assert_eq!(old_err["type"], "error");
+        assert_eq!(old_err["client_seq"], 1);
+
+        // Empty text_insert rejected by validate_payload.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-empty","client_seq":2,"payload":{"type":"text_insert","pos":0,"text":""}}"#,
+            )
+            .await;
+        assert_eq!(author.recv_json_timeout().await["type"], "error");
+
+        // editor_end cannot be emitted via WS event channel.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"e-end","client_seq":2,"payload":{"type":"editor_end"}}"#,
+            )
+            .await;
+        assert_eq!(author.recv_json_timeout().await["type"], "error");
+
+        // Spectator caught up to latest seq receives none of the rejected events on the wire.
+        let mut spec = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spec.send_text(r#"{"type":"hello","role":"spectator","last_seq":2}"#)
+            .await;
+        assert!(
+            spec.try_recv_json(std::time::Duration::from_millis(200))
+                .await
+                .is_some_and(|m| m["type"] == "spectators")
+        );
+        assert!(
+            spec.try_recv_json(std::time::Duration::from_millis(200))
+                .await
+                .is_none(),
+            "rejected events must never be broadcast to spectators"
+        );
+
+        let events = crate::events::store::read_events(&state.db, &perf.log_id)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 3); // editor_start + 2 inserts only
+        assert_eq!(events[0].seq, 0);
+        assert!(events[1].t_ms >= events[0].t_ms);
+        assert!(events[2].t_ms >= events[1].t_ms);
+        crate::events::format::validate_log(&crate::events::EventLog::new(events)).unwrap();
+
+        let status = crate::performance_store::get_performance(&state.db, &perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.status.as_str(), "active");
+    }
+
+    #[tokio::test]
+    async fn ws_undo_redo_spectator_counts_and_end_broadcast_work_end_to_end() {
+        let state = ws_harness::test_state().await;
+        let (token, perf) = start_public_perf_with_author(&state).await;
+        let port = ws_harness::spawn_server(state.clone()).await;
+
+        let mut spec1 = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spec1
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":0}"#)
+            .await;
+        // Regression: u64::MAX sentinel tag must not be swallowed by seq filtering.
+        let first = spec1.recv_json_timeout().await;
+        assert_eq!(first["type"], "spectators", "first spectator frame={first}");
+        assert_eq!(first["count"], 1);
+
+        let (mut author, _) = author_ws_hello(port, &perf.log_id, &token).await;
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"u1","client_seq":0,"payload":{"type":"text_insert","pos":0,"text":"hello world"}}"#,
+            )
+            .await;
+        assert_eq!(author.recv_json_timeout().await["type"], "ack");
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"u2","client_seq":1,"payload":{"type":"history_undo","start":5,"end":11,"text":"","cursor":5}}"#,
+            )
+            .await;
+        assert_eq!(author.recv_json_timeout().await["type"], "ack");
+
+        // Second spectator join triggers live spectators-count broadcast to spectator 1.
+        let mut spec2 = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spec2
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":0}"#)
+            .await;
+        let mut saw_two = false;
+        for _ in 0..8 {
+            let m = spec1.recv_json_timeout().await;
+            if m["type"] == "spectators" && m["count"] == 2 {
+                saw_two = true;
+                break;
+            }
+        }
+        assert!(saw_two, "spectator 1 never saw concurrent count reach 2");
+
+        // HTTP End endpoint writes monotonic editor_end, sets final_text via strict replay, broadcasts editor_end.
+        let csrf = "csrf-end-token";
+        let router = super::router(&state.config, state.clone());
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/end", perf.id))
+                    .header("host", "127.0.0.1")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        // Spectator 2 reconnects / catches up and replays whole log deterministically.
+        let stored = crate::events::store::read_events(&state.db, &perf.log_id)
+            .await
+            .unwrap();
+        let replayed = crate::events::state::replay(&stored).unwrap();
+        assert_eq!(replayed.text, "hello");
+        let last_ev = stored.last().unwrap();
+        assert_eq!(last_ev.kind, crate::events::EventKind::EditorEnd);
+        for w in stored.windows(2) {
+            assert!(w[1].t_ms >= w[0].t_ms, "t_ms must be non-decreasing");
+            assert_eq!(w[1].seq, w[0].seq + 1);
+        }
+        let finished = crate::performance_store::get_performance(&state.db, &perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.status.as_str(), "completed");
+        assert_eq!(finished.final_text.as_deref(), Some("hello"));
+
+        // Spectator 1 receives editor_end broadcast over the live socket.
+        let mut got_end = false;
+        for _ in 0..10 {
+            let m = spec1.recv_json_timeout().await;
+            if m["type"] == "event" && m["event"]["kind"] == "editor_end" {
+                got_end = true;
+                break;
+            }
+        }
+        assert!(
+            got_end,
+            "spectator 1 did not receive live editor_end broadcast"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_author_disconnect_does_not_end_performance_and_can_reconnect() {
+        let state = ws_harness::test_state().await;
+        let (token, perf) = start_public_perf_with_author(&state).await;
+        let port = ws_harness::spawn_server(state.clone()).await;
+
+        let (mut author1, h1) = author_ws_hello(port, &perf.log_id, &token).await;
+        assert!(h1["last_client_seq"].is_null());
+        author1
+            .send_text(
+                r#"{"type":"author_event","event_id":"d1","client_seq":0,"payload":{"type":"text_insert","pos":0,"text":"draft"}}"#,
+            )
+            .await;
+        assert_eq!(author1.recv_json_timeout().await["type"], "ack");
+        // Close browser window / drop connection.
+        author1.close().await;
+
+        // Performance remains active on the server.
+        let p_mid = crate::performance_store::get_performance(&state.db, &perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p_mid.status.as_str(), "active");
+
+        // Reconnect: hello_ack reports durable last_client_seq; next client_seq continues cleanly.
+        let (mut author2, h2) = author_ws_hello(port, &perf.log_id, &token).await;
+        assert_eq!(h2["last_client_seq"], 0);
+        author2
+            .send_text(
+                r#"{"type":"author_event","event_id":"d2","client_seq":1,"payload":{"type":"text_insert","pos":5,"text":"!"}}"#,
+            )
+            .await;
+        let ack = author2.recv_json_timeout().await;
+        assert_eq!(ack["type"], "ack", "reconnect ack={ack}");
+        assert_eq!(ack["client_seq"], 1);
+        let p_after = crate::performance_store::get_performance(&state.db, &perf.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p_after.status.as_str(), "active");
     }
 
     #[tokio::test]

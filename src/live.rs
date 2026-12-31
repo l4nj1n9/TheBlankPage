@@ -47,7 +47,9 @@ impl AppState {
 
 pub struct LiveHub {
     channels: Mutex<HashMap<String, Channel>>,
-    author_disconnected_at: Mutex<HashMap<String, Instant>>,
+    /// Per-log mutex serialising event validation + persistence so concurrent
+    /// author sockets can never allocate colliding seqs or reorder past validation.
+    append_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 struct Channel {
@@ -60,8 +62,17 @@ impl LiveHub {
     pub fn new() -> Self {
         Self {
             channels: Mutex::new(HashMap::new()),
-            author_disconnected_at: Mutex::new(HashMap::new()),
+            append_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub async fn append_lock(&self, log_id: &str) -> Arc<Mutex<()>> {
+        self.append_locks
+            .lock()
+            .await
+            .entry(log_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     async fn sender(&self, log_id: &str) -> broadcast::Sender<(u64, String)> {
@@ -110,25 +121,6 @@ impl LiveHub {
         }
         0
     }
-
-    pub async fn mark_author_connected(&self, log_id: &str) {
-        self.author_disconnected_at.lock().await.remove(log_id);
-    }
-
-    pub async fn mark_author_disconnected(&self, log_id: &str) {
-        self.author_disconnected_at
-            .lock()
-            .await
-            .insert(log_id.to_string(), Instant::now());
-    }
-
-    pub async fn author_disconnected_since(&self, log_id: &str) -> Option<Instant> {
-        self.author_disconnected_at
-            .lock()
-            .await
-            .get(log_id)
-            .copied()
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +145,8 @@ enum ClientMsg {
         #[serde(default)]
         event_id: Option<String>,
         #[serde(default)]
+        client_seq: Option<u64>,
+        #[serde(default)]
         client_ts_ms: Option<u64>,
         payload: EventPayload,
     },
@@ -161,11 +155,38 @@ enum ClientMsg {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerMsg {
-    Event { event: EventEnvelope },
-    Ack { seq: u64, t_ms: u64 },
-    Error { message: String },
-    Spectators { count: usize },
-    HelloAck { last_seq: i64 },
+    Event {
+        event: EventEnvelope,
+    },
+    Ack {
+        seq: u64,
+        t_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_seq: Option<u64>,
+    },
+    Error {
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_seq: Option<u64>,
+    },
+    Spectators {
+        count: usize,
+    },
+    HelloAck {
+        last_seq: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_client_seq: Option<u64>,
+    },
+}
+
+fn plain_error(message: impl Into<String>) -> ServerMsg {
+    ServerMsg::Error {
+        message: message.into(),
+        event_id: None,
+        client_seq: None,
+    }
 }
 
 /// Reject cross-site WebSocket handshakes (CSWSH) when an `Origin` header is present.
@@ -202,7 +223,7 @@ async fn handle_socket(
     let hello = match parse_client_msg(first) {
         Ok(msg) => msg,
         Err(err) => {
-            let _ = send_json(&mut ws_tx, &ServerMsg::Error { message: err }).await;
+            let _ = send_json(&mut ws_tx, &plain_error(err)).await;
             return;
         }
     };
@@ -210,13 +231,7 @@ async fn handle_socket(
     let (role, last_seq) = match hello {
         ClientMsg::Hello { role, last_seq } => (role, last_seq),
         ClientMsg::AuthorEvent { .. } => {
-            let _ = send_json(
-                &mut ws_tx,
-                &ServerMsg::Error {
-                    message: "first message must be hello".into(),
-                },
-            )
-            .await;
+            let _ = send_json(&mut ws_tx, &plain_error("first message must be hello")).await;
             return;
         }
     };
@@ -238,13 +253,7 @@ async fn handle_socket(
                     Err(_) => false,
                 };
             if !authorized {
-                let _ = send_json(
-                    &mut ws_tx,
-                    &ServerMsg::Error {
-                        message: "unauthorized".into(),
-                    },
-                )
-                .await;
+                let _ = send_json(&mut ws_tx, &plain_error("unauthorized")).await;
                 return;
             }
             run_spectator(ws_tx, ws_rx, state, log_id, last_seq).await
@@ -261,25 +270,13 @@ async fn handle_socket(
                 Ok(Some(p)) if p.status != crate::performance::PerformanceStatus::Trashed
             );
             if !ok {
-                let _ = send_json(
-                    &mut ws_tx,
-                    &ServerMsg::Error {
-                        message: "unauthorized".into(),
-                    },
-                )
-                .await;
+                let _ = send_json(&mut ws_tx, &plain_error("unauthorized")).await;
                 return;
             }
             run_author(ws_tx, ws_rx, state, log_id).await
         }
         _ => {
-            let _ = send_json(
-                &mut ws_tx,
-                &ServerMsg::Error {
-                    message: "unknown role".into(),
-                },
-            )
-            .await;
+            let _ = send_json(&mut ws_tx, &plain_error("unknown role")).await;
         }
     }
 }
@@ -315,13 +312,7 @@ async fn run_spectator(
             }
         }
         Err(err) => {
-            let _ = send_json(
-                &mut ws_tx,
-                &ServerMsg::Error {
-                    message: err.to_string(),
-                },
-            )
-            .await;
+            let _ = send_json(&mut ws_tx, &plain_error(err.to_string())).await;
             let count = state.hub.leave_spectator(&log_id).await;
             let _ = tx.send((
                 u64::MAX,
@@ -336,14 +327,50 @@ async fn run_spectator(
             msg = rx.recv() => {
                 match msg {
                     Ok((seq, json)) => {
-                        if (seq as i64) <= last_sent { continue; }
-                        last_sent = seq as i64;
+                        // u64::MAX is the out-of-band spectator-count channel tag, never an event seq.
+                        if seq == u64::MAX {
+                            if ws_tx.send(Message::Text(json.into())).await.is_err() { break; }
+                            continue;
+                        }
+                        let s = seq as i64;
+                        if s <= last_sent { continue; }
+                        if s > last_sent + 1 {
+                            // Gap: an event was persisted without broadcast (or we lagged).
+                            // Catch up contiguously from durable storage before advancing.
+                            match crate::events::store::read_events_from(&state.db, &log_id, last_sent + 1).await {
+                                Ok(events) => {
+                                    for event in events {
+                                        if (event.seq as i64) > s { break; }
+                                        last_sent = event.seq as i64;
+                                        if send_json(&mut ws_tx, &ServerMsg::Event { event }).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    if last_sent < s {
+                                        let _ = send_json(&mut ws_tx, &plain_error("catchup gap; reconnect")).await;
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                            continue;
+                        }
+                        last_sent = s;
                         if ws_tx.send(Message::Text(json.into())).await.is_err() { break; }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Client lagged; ask it to reconnect for catchup.
-                        let _ = send_json(&mut ws_tx, &ServerMsg::Error { message: "lagged; reconnect".into() }).await;
-                        break;
+                        // Catch up missed broadcasts from durable storage without forcing reconnect.
+                        match crate::events::store::read_events_from(&state.db, &log_id, last_sent + 1).await {
+                            Ok(events) => {
+                                for event in events {
+                                    last_sent = event.seq as i64;
+                                    if send_json(&mut ws_tx, &ServerMsg::Event { event }).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(_) => break,
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -374,29 +401,45 @@ async fn run_author(
     log_id: String,
 ) {
     let tx = state.hub.sender(&log_id).await;
-    state.hub.mark_author_connected(&log_id).await;
     let last_seq = crate::events::store::next_seq(&state.db, &log_id)
         .await
         .map(|n| n as i64 - 1)
         .unwrap_or(-1);
-    let _ = send_json(&mut ws_tx, &ServerMsg::HelloAck { last_seq }).await;
+    let last_client_seq = crate::events::store::max_client_seq(&state.db, &log_id)
+        .await
+        .unwrap_or(None);
+    let _ = send_json(
+        &mut ws_tx,
+        &ServerMsg::HelloAck {
+            last_seq,
+            last_client_seq,
+        },
+    )
+    .await;
 
     while let Some(msg) = ws_rx.next().await {
         let msg = match msg {
             Ok(Message::Close(_)) => break,
+            Ok(Message::Ping(data)) => {
+                if ws_tx.send(Message::Pong(data)).await.is_err() {
+                    break;
+                }
+                continue;
+            }
             Ok(m) => m,
             Err(_) => break,
         };
         let parsed = match parse_client_msg(msg) {
             Ok(p) => p,
             Err(err) => {
-                let _ = send_json(&mut ws_tx, &ServerMsg::Error { message: err }).await;
+                let _ = send_json(&mut ws_tx, &plain_error(err)).await;
                 continue;
             }
         };
         match parsed {
             ClientMsg::AuthorEvent {
                 event_id,
+                client_seq,
                 client_ts_ms,
                 payload,
             } => {
@@ -414,6 +457,8 @@ async fn run_author(
                             &mut ws_tx,
                             &ServerMsg::Error {
                                 message: "event rate limit exceeded".into(),
+                                event_id: event_id.clone(),
+                                client_seq,
                             },
                         )
                         .await;
@@ -424,64 +469,109 @@ async fn run_author(
                             &mut ws_tx,
                             &ServerMsg::Error {
                                 message: "rate limit unavailable".into(),
+                                event_id: event_id.clone(),
+                                client_seq,
                             },
                         )
                         .await;
                         break;
                     }
                 }
-                match append_and_broadcast(&state, &log_id, event_id, client_ts_ms, payload).await {
+                match append_and_broadcast(
+                    &state,
+                    &log_id,
+                    event_id.clone(),
+                    client_seq,
+                    client_ts_ms,
+                    payload,
+                )
+                .await
+                {
                     Ok((event, is_new)) => {
                         let seq = event.seq;
                         let t_ms = event.t_ms;
+                        let ack_client_seq = event.client_seq.or(client_seq);
                         if is_new {
-                            let json = match serde_json::to_string(&ServerMsg::Event { event }) {
-                                Ok(j) => j,
+                            match serde_json::to_string(&ServerMsg::Event { event }) {
+                                Ok(json) => {
+                                    let _ = tx.send((seq, json));
+                                }
                                 Err(e) => {
                                     let _ = send_json(
                                         &mut ws_tx,
                                         &ServerMsg::Error {
                                             message: e.to_string(),
+                                            event_id,
+                                            client_seq,
                                         },
                                     )
                                     .await;
                                     continue;
                                 }
-                            };
-                            let _ = tx.send((seq, json));
+                            }
                         }
-                        let _ = send_json(&mut ws_tx, &ServerMsg::Ack { seq, t_ms }).await;
+                        if send_json(
+                            &mut ws_tx,
+                            &ServerMsg::Ack {
+                                seq,
+                                t_ms,
+                                client_seq: ack_client_seq,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
                     }
                     Err(err) => {
-                        let _ = send_json(&mut ws_tx, &ServerMsg::Error { message: err }).await;
+                        let _ = send_json(
+                            &mut ws_tx,
+                            &ServerMsg::Error {
+                                message: err,
+                                event_id,
+                                client_seq,
+                            },
+                        )
+                        .await;
                     }
                 }
             }
             ClientMsg::Hello { .. } => {
-                let _ = send_json(
-                    &mut ws_tx,
-                    &ServerMsg::Error {
-                        message: "already connected".into(),
-                    },
-                )
-                .await;
+                let _ = send_json(&mut ws_tx, &plain_error("already connected")).await;
             }
         }
     }
-    state.hub.mark_author_disconnected(&log_id).await;
+    // Note: author socket close intentionally does NOT end or pause the performance (v1 §13).
 }
 
 async fn append_and_broadcast(
     state: &AppState,
     log_id: &str,
     event_id: Option<String>,
+    client_seq: Option<u64>,
     client_ts_ms: Option<u64>,
     payload: EventPayload,
 ) -> Result<(EventEnvelope, bool), String> {
-    if let Some(perf) = crate::performance_store::get_performance_by_log_id(&state.db, log_id)
+    // Serialise validate+persist per log so ordering, gap checks and state checks are atomic.
+    let lock = state.hub.append_lock(log_id).await;
+    let _guard = lock.lock().await;
+
+    if let Some(id) = event_id.as_deref() {
+        if id.trim().is_empty() || id.len() > 128 {
+            return Err("invalid event_id".into());
+        }
+    }
+    if matches!(payload, EventPayload::EditorEnd) {
+        return Err("end the performance with the End action (server emits editor_end)".into());
+    }
+    crate::events::format::validate_payload(&payload)
+        .map_err(|e| format!("invalid payload: {e}"))?;
+
+    let perf = crate::performance_store::get_performance_by_log_id(&state.db, log_id)
         .await
-        .map_err(|e| e.to_string())?
-    {
+        .map_err(|e| e.to_string())?;
+    if let Some(perf) = &perf {
         if perf.status != crate::performance::PerformanceStatus::Active {
             return Err("performance is not active".into());
         }
@@ -503,7 +593,7 @@ async fn append_and_broadcast(
     }
 
     // Idempotent retry on reconnect: ack the originally stored event without
-    // allocating a new seq or re-broadcasting to spectators.
+    // allocating a new seq, re-validating client_seq, or re-broadcasting.
     if let Some(id) = event_id.as_deref() {
         if let Some(existing) = crate::events::store::find_event_by_id(&state.db, log_id, id)
             .await
@@ -513,39 +603,83 @@ async fn append_and_broadcast(
         }
     }
 
-    let started_at = state.hub.started_at(log_id).await;
-    let event_id = event_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    for _ in 0..3 {
-        let t_ms = started_at.elapsed().as_millis() as u64;
-        let seq = crate::events::store::next_seq(&state.db, log_id)
+    let next = crate::events::store::next_seq(&state.db, log_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if matches!(payload, EventPayload::EditorStart) && next != 0 {
+        return Err("editor_start is already recorded for this log".into());
+    }
+
+    // Client-originated monotonic sequence validation (v1 §12, AUTHORING §6):
+    // detect duplicate/new-id replays and sequence gaps before persisting.
+    if let Some(cs) = client_seq {
+        if let Some(last_cs) = crate::events::store::max_client_seq(&state.db, log_id)
             .await
-            .map_err(|e| e.to_string())?;
-        let event = EventEnvelope {
+            .map_err(|e| e.to_string())?
+        {
+            if cs <= last_cs {
+                return Err(format!(
+                    "duplicate or out-of-order client_seq {cs} (last accepted {last_cs})"
+                ));
+            }
+            if cs > last_cs + 1 {
+                return Err(format!(
+                    "client_seq gap: expected {}, got {cs}",
+                    last_cs + 1
+                ));
+            }
+        }
+    }
+
+    // Validate event against current document state (UTF-16 bounds & surrogate boundaries)
+    // before durable persistence, so invalid input can never enter the immutable log.
+    let doc = load_document_state(&state.db, log_id).await?;
+    let mut seq = next;
+    let raw_t_ms = match perf.as_ref().and_then(|p| {
+        crate::performance_store::elapsed_ms_since_start(p.actual_started_at.as_deref())
+    }) {
+        Some(v) => v,
+        None => state.hub.started_at(log_id).await.elapsed().as_millis() as u64,
+    };
+    let last_t_ms = crate::events::store::max_t_ms(&state.db, log_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let t_ms = raw_t_ms.max(last_t_ms);
+    let event_id = event_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    for attempt in 0..3 {
+        let mut event = EventEnvelope {
             event_id: event_id.clone(),
             schema_version: 2,
             seq,
             t_ms,
             client_ts_ms,
+            client_seq,
             kind: payload.kind(),
             payload: payload.clone(),
         };
+        let mut next_doc = doc.clone();
+        next_doc
+            .apply(&event)
+            .map_err(|e| format!("invalid event for current document state: {e}"))?;
         match crate::events::store::append_event(&state.db, log_id, &event).await {
             Ok(true) => {
-                // Periodic snapshot (every 50 events) for replay/seek acceleration.
                 if seq % 50 == 0 {
-                    if let Ok(events) = crate::events::store::read_events(&state.db, log_id).await {
-                        if let Ok(doc) = crate::events::state::replay(&events) {
-                            let _ = crate::events::store::save_snapshot(
-                                &state.db, log_id, seq, t_ms, &doc.text,
-                            )
-                            .await;
-                        }
-                    }
+                    let _ = crate::events::store::save_snapshot_with_state(
+                        &state.db,
+                        log_id,
+                        seq,
+                        t_ms,
+                        &next_doc.text,
+                        Some(next_doc.cursor),
+                        next_doc.selection,
+                    )
+                    .await;
                 }
                 return Ok((event, true));
             }
             Ok(false) => {
-                // Lost a race after the pre-check; return the stored canonical event.
+                // Lost a race on event_id: return the stored canonical event without rebroadcasting.
                 if let Some(existing) =
                     crate::events::store::find_event_by_id(&state.db, log_id, &event_id)
                         .await
@@ -557,10 +691,11 @@ async fn append_and_broadcast(
             }
             Err(e) => {
                 let msg = e.to_string();
-                if msg.contains(
-                    "UNIQUE constraint failed: event_log_events.log_id, event_log_events.seq",
-                ) || msg.contains("UNIQUE constraint failed: event_log_events.seq")
-                {
+                if msg.contains("event_log_events.seq") && attempt < 2 {
+                    seq = crate::events::store::next_seq(&state.db, log_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    event.seq = seq;
                     continue;
                 }
                 return Err(msg);
@@ -568,6 +703,80 @@ async fn append_and_broadcast(
         }
     }
     Err("could not allocate event sequence".into())
+}
+
+/// Reconstruct current document state from latest snapshot plus subsequent events.
+async fn load_document_state(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<crate::events::state::DocumentState, String> {
+    let mut doc = crate::events::state::DocumentState::new();
+    match crate::events::store::latest_snapshot_with_state(pool, log_id)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        Some((snap_seq, text, cursor, selection)) => {
+            doc.text = text;
+            if let Some(c) = cursor {
+                doc.cursor = c;
+            }
+            doc.selection = selection;
+            let evs = crate::events::store::read_events_from(pool, log_id, snap_seq as i64 + 1)
+                .await
+                .map_err(|e| e.to_string())?;
+            doc = match crate::events::state::replay_from(doc.clone(), &evs, Some(snap_seq + 1)) {
+                Ok(replayed) => replayed,
+                Err(_) => crate::events::state::replay_from_best_effort(doc, &evs),
+            };
+        }
+        None => {
+            let evs = crate::events::store::read_events(pool, log_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            doc = match crate::events::state::replay(&evs) {
+                Ok(replayed) => replayed,
+                Err(_) => crate::events::state::replay_best_effort(&evs),
+            };
+        }
+    }
+    Ok(doc)
+}
+
+/// Broadcast an already-persisted event to connected spectators (used for lifecycle
+/// markers written outside the WS author loop, e.g. HTTP Start/End and 5s tick).
+pub async fn broadcast_persisted_event(hub: &LiveHub, log_id: &str, event: &EventEnvelope) {
+    if let Ok(json) = serde_json::to_string(&ServerMsg::Event {
+        event: event.clone(),
+    }) {
+        let tx = hub.sender(log_id).await;
+        let _ = tx.send((event.seq, json));
+    }
+}
+
+/// Load and broadcast the latest lifecycle marker of `kind` (`editor_start` looks at
+/// the head of the log, `editor_end` at the tail) if present.
+pub async fn broadcast_latest_lifecycle_event(
+    pool: &SqlitePool,
+    hub: &LiveHub,
+    log_id: &str,
+    kind: crate::events::EventKind,
+) {
+    let Ok(next) = crate::events::store::next_seq(pool, log_id).await else {
+        return;
+    };
+    if next == 0 {
+        return;
+    }
+    let from = if kind == crate::events::EventKind::EditorStart {
+        0
+    } else {
+        next.saturating_sub(1) as i64
+    };
+    if let Ok(events) = crate::events::store::read_events_from(pool, log_id, from).await {
+        if let Some(ev) = events.into_iter().find(|e| e.kind == kind) {
+            broadcast_persisted_event(hub, log_id, &ev).await;
+        }
+    }
 }
 
 fn parse_client_msg(msg: Message) -> Result<ClientMsg, String> {

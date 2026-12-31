@@ -19,7 +19,6 @@ pub async fn test_state() -> AppState {
             port: 3000,
             database_url: "sqlite::memory:".into(),
             static_dir: "static".into(),
-            unbounded_disconnect_grace_seconds: 120,
             cookie_secure: false,
             trust_proxy: false,
             public_base_url: None,
@@ -91,17 +90,42 @@ impl WsClient {
     }
 
     pub async fn send_text(&mut self, text: &str) {
-        let bytes = text.as_bytes();
-        assert!(bytes.len() < 126, "harness supports short frames only");
+        self.send_frame(0x1, text.as_bytes()).await;
+    }
+
+    async fn send_frame(&mut self, opcode: u8, bytes: &[u8]) {
+        assert!(bytes.len() < 65536, "harness supports frames < 64 KiB");
         let mask: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
-        let mut frame = Vec::with_capacity(6 + bytes.len());
-        frame.push(0x81); // FIN + text
-        frame.push(0x80 | bytes.len() as u8); // masked
+        let mut frame = Vec::with_capacity(10 + bytes.len());
+        frame.push(0x80 | opcode); // FIN + opcode
+        if bytes.len() < 126 {
+            frame.push(0x80 | bytes.len() as u8); // masked
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        }
         frame.extend_from_slice(&mask);
         for (i, b) in bytes.iter().enumerate() {
             frame.push(b ^ mask[i % 4]);
         }
         self.stream.write_all(&frame).await.unwrap();
+    }
+
+    /// Send a masked close frame and shut down the write half (simulates browser closing tab).
+    pub async fn close(mut self) {
+        let _ = self.send_frame(0x8, &[]).await;
+        let _ = self.stream.shutdown().await;
+    }
+
+    pub async fn recv_json_timeout(&mut self) -> serde_json::Value {
+        tokio::time::timeout(std::time::Duration::from_secs(3), self.recv_json())
+            .await
+            .expect("timed out waiting for WebSocket JSON message")
+    }
+
+    /// Receive the next JSON text message if one arrives within `dur`; `None` on timeout.
+    pub async fn try_recv_json(&mut self, dur: std::time::Duration) -> Option<serde_json::Value> {
+        tokio::time::timeout(dur, self.recv_json()).await.ok()
     }
 
     pub async fn recv_text(&mut self) -> String {

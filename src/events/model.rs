@@ -37,15 +37,58 @@ impl EventKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
-    TextInsert { pos: u64, text: String },
-    TextDelete { start: u64, end: u64 },
-    TextReplace { start: u64, end: u64, text: String },
-    TextPaste { start: u64, end: u64, text: String },
-    CursorMove { pos: u64 },
-    SelectionSet { anchor: u64, head: u64 },
+    TextInsert {
+        pos: u64,
+        text: String,
+    },
+    TextDelete {
+        start: u64,
+        end: u64,
+    },
+    TextReplace {
+        start: u64,
+        end: u64,
+        text: String,
+    },
+    TextPaste {
+        start: u64,
+        end: u64,
+        text: String,
+    },
+    CursorMove {
+        pos: u64,
+    },
+    SelectionSet {
+        anchor: u64,
+        head: u64,
+    },
     SelectionClear,
-    HistoryUndo,
-    HistoryRedo,
+    /// Explicit undo operation. When `start`/`end` are present, replay applies the
+    /// resulting visible text change (`[start, end)` replaced by `text`) directly,
+    /// so replay reproduces the post-undo document without animating stack internals
+    /// (v1 `AUTHORING_AND_REPLAY.md` §5, §9). All `None` (legacy `{}` payload) is a
+    /// cursor-only/no-op marker for backward compatibility with archived logs.
+    HistoryUndo {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+    },
+    /// Explicit redo operation; same text-effect semantics as `HistoryUndo`.
+    HistoryRedo {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+    },
     EditorStart,
     EditorEnd,
 }
@@ -60,8 +103,8 @@ impl EventPayload {
             Self::CursorMove { .. } => EventKind::CursorMove,
             Self::SelectionSet { .. } => EventKind::SelectionSet,
             Self::SelectionClear => EventKind::SelectionClear,
-            Self::HistoryUndo => EventKind::HistoryUndo,
-            Self::HistoryRedo => EventKind::HistoryRedo,
+            Self::HistoryUndo { .. } => EventKind::HistoryUndo,
+            Self::HistoryRedo { .. } => EventKind::HistoryRedo,
             Self::EditorStart => EventKind::EditorStart,
             Self::EditorEnd => EventKind::EditorEnd,
         }
@@ -86,6 +129,10 @@ pub struct EventEnvelope {
     pub t_ms: u64,
     #[serde(default)]
     pub client_ts_ms: Option<u64>,
+    /// Client-originated monotonic sequence number within its authoring session
+    /// (distinct from the server-assigned contiguous `seq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_seq: Option<u64>,
     pub kind: EventKind,
     pub payload: EventPayload,
 }

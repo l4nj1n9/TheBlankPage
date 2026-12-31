@@ -258,6 +258,13 @@ pub async fn create_performance(
             if start_now {
                 match performance_store::start_performance(&state.db, &perf.id).await {
                     Ok(started) => {
+                        crate::live::broadcast_latest_lifecycle_event(
+                            &state.db,
+                            &state.hub,
+                            &started.log_id,
+                            crate::events::EventKind::EditorStart,
+                        )
+                        .await;
                         notify_live_start(&state, &headers, &started).await;
                         return Redirect::to(&format!("/author/performances/{}", started.id))
                             .into_response();
@@ -390,6 +397,13 @@ pub async fn start_performance(
     }
     match performance_store::start_performance(&state.db, &id).await {
         Ok(started) => {
+            crate::live::broadcast_latest_lifecycle_event(
+                &state.db,
+                &state.hub,
+                &started.log_id,
+                crate::events::EventKind::EditorStart,
+            )
+            .await;
             notify_live_start(&state, &headers, &started).await;
             Redirect::to(&format!("/author/performances/{id}")).into_response()
         }
@@ -522,7 +536,16 @@ pub async fn end_performance(
         return r;
     }
     match performance_store::end_performance(&state.db, &id).await {
-        Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Ok(ended) => {
+            crate::live::broadcast_latest_lifecycle_event(
+                &state.db,
+                &state.hub,
+                &ended.log_id,
+                crate::events::EventKind::EditorEnd,
+            )
+            .await;
+            Redirect::to(&format!("/author/performances/{id}")).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
@@ -1162,6 +1185,13 @@ pub async fn performance_status_api(
         "id": perf.id,
         "status": perf.status.as_str(),
         "planned_start_at": perf.planned_start_at,
+        "planned_duration_seconds": perf.planned_duration_seconds,
+        "actual_started_at": perf.actual_started_at,
+        "actual_ended_at": perf.actual_ended_at,
+        "end_at_scheduled_time": perf.end_at_scheduled_time,
+        "show_spectator_count": perf.show_spectator_count,
+        "target_kind": perf.target_kind,
+        "target_value": perf.target_value,
         "log_id": perf.log_id,
     }))
     .into_response()
@@ -1210,11 +1240,15 @@ pub async fn performance_snapshot_api(
     if !can_view_api_performance(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
-    match crate::events::store::latest_snapshot(&state.db, &perf.log_id).await {
-        Ok(Some((seq, text))) => {
-            axum::Json(serde_json::json!({"log_id": perf.log_id, "seq": seq, "text": text}))
-                .into_response()
-        }
+    match crate::events::store::latest_snapshot_with_state(&state.db, &perf.log_id).await {
+        Ok(Some((seq, text, cursor, selection))) => axum::Json(serde_json::json!({
+            "log_id": perf.log_id,
+            "seq": seq,
+            "text": text,
+            "cursor": cursor,
+            "selection": selection,
+        }))
+        .into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "no snapshot").into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -1270,11 +1304,15 @@ pub async fn log_snapshot_api(
     {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
-    match crate::events::store::latest_snapshot(&state.db, &log_id).await {
-        Ok(Some((seq, text))) => {
-            axum::Json(serde_json::json!({"log_id": log_id, "seq": seq, "text": text}))
-                .into_response()
-        }
+    match crate::events::store::latest_snapshot_with_state(&state.db, &log_id).await {
+        Ok(Some((seq, text, cursor, selection))) => axum::Json(serde_json::json!({
+            "log_id": log_id,
+            "seq": seq,
+            "text": text,
+            "cursor": cursor,
+            "selection": selection,
+        }))
+        .into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "no snapshot").into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

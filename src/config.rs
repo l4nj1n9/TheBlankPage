@@ -8,7 +8,6 @@ pub struct Config {
     pub port: u16,
     pub database_url: String,
     pub static_dir: PathBuf,
-    pub unbounded_disconnect_grace_seconds: u64,
     pub cookie_secure: bool,
     /// Trust X-Forwarded-For / X-Real-IP from a reverse proxy for rate-limit keys.
     pub trust_proxy: bool,
@@ -29,10 +28,6 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("static"));
 
-        let unbounded_disconnect_grace_seconds = env::var("UNBOUNDED_DISCONNECT_GRACE_SECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(120);
         let flag = |key: &str| {
             env::var(key)
                 .ok()
@@ -51,7 +46,6 @@ impl Config {
             port,
             database_url,
             static_dir,
-            unbounded_disconnect_grace_seconds,
             cookie_secure,
             trust_proxy,
             public_base_url,
@@ -82,7 +76,6 @@ mod tests {
             port: 3000,
             database_url: "sqlite:data/the-blank-page.db".to_string(),
             static_dir: "static".into(),
-            unbounded_disconnect_grace_seconds: 120,
             cookie_secure: false,
             trust_proxy: false,
             public_base_url: None,

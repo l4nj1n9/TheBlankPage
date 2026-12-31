@@ -125,11 +125,45 @@ impl DocumentState {
             EventPayload::SelectionClear => {
                 self.selection = None;
             }
-            EventPayload::HistoryUndo
-            | EventPayload::HistoryRedo
-            | EventPayload::EditorStart
-            | EventPayload::EditorEnd => {
-                // Contract present; text-effect replay for undo/redo to be enriched in editor milestone.
+            EventPayload::HistoryUndo {
+                start,
+                end,
+                text,
+                cursor,
+            }
+            | EventPayload::HistoryRedo {
+                start,
+                end,
+                text,
+                cursor,
+            } => match (start, end) {
+                (Some(s), Some(e)) => {
+                    let replacement = text.as_deref().unwrap_or("");
+                    let (sb, eb) = validate_range(&self.text, *s, *e)?;
+                    self.text.replace_range(sb..eb, replacement);
+                    let target_cursor = match cursor {
+                        Some(c) => *c,
+                        None => *s + utf16_len(replacement),
+                    };
+                    validate_utf16_offset(&self.text, target_cursor)?;
+                    self.cursor = target_cursor;
+                    self.selection = None;
+                }
+                (None, None) => {
+                    if let Some(c) = cursor {
+                        validate_utf16_offset(&self.text, *c)?;
+                        self.cursor = *c;
+                    }
+                }
+                _ => {
+                    return Err(StateError::InvalidRange {
+                        start: start.unwrap_or(0),
+                        end: end.unwrap_or(0),
+                    });
+                }
+            },
+            EventPayload::EditorStart | EventPayload::EditorEnd => {
+                // Lifecycle markers do not mutate document text.
             }
         }
         Ok(())
@@ -259,9 +293,94 @@ mod tests {
             seq,
             t_ms,
             client_ts_ms: Some(t_ms),
+            client_seq: None,
             kind: payload.kind(),
             payload,
         }
+    }
+
+    #[test]
+    fn undo_and_redo_apply_visible_text_effect_and_stay_deterministic() {
+        let undo = EventPayload::HistoryUndo {
+            start: Some(5),
+            end: Some(11),
+            text: Some("!".into()),
+            cursor: Some(6),
+        };
+        // Internally tagged serde payload is `{"type":"history_undo",...}` and legacy `{}` still parses.
+        let json = serde_json::to_string(&undo).unwrap();
+        assert!(json.contains("\"type\":\"history_undo\""));
+        let legacy: EventPayload = serde_json::from_str("{\"type\":\"history_undo\"}").unwrap();
+        assert_eq!(
+            legacy,
+            EventPayload::HistoryUndo {
+                start: None,
+                end: None,
+                text: None,
+                cursor: None
+            }
+        );
+
+        let events = vec![
+            env(0, 0, EventPayload::EditorStart),
+            env(
+                1,
+                10,
+                EventPayload::TextInsert {
+                    pos: 0,
+                    text: "hello world".into(),
+                },
+            ),
+            env(2, 20, undo),
+            env(
+                3,
+                30,
+                EventPayload::HistoryRedo {
+                    start: Some(5),
+                    end: Some(6),
+                    text: Some(" world".into()),
+                    cursor: Some(11),
+                },
+            ),
+        ];
+        let after_undo = replay(&events[..3]).unwrap();
+        assert_eq!(after_undo.text, "hello!");
+        assert_eq!(after_undo.cursor, 6);
+        let after_redo = replay(&events).unwrap();
+        assert_eq!(after_redo.text, "hello world");
+        assert_eq!(after_redo.cursor, 11);
+
+        // Legacy empty undo payload leaves text intact.
+        let legacy_state = replay(&[
+            env(
+                0,
+                0,
+                EventPayload::TextInsert {
+                    pos: 0,
+                    text: "abc".into(),
+                },
+            ),
+            env(1, 1, legacy),
+        ])
+        .unwrap();
+        assert_eq!(legacy_state.text, "abc");
+
+        // Out-of-bounds undo range is rejected rather than corrupting replay.
+        let mut s = DocumentState::new();
+        s.text = "🙂".into(); // utf16 len = 2
+        assert!(
+            s.apply(&env(
+                0,
+                0,
+                EventPayload::HistoryUndo {
+                    start: Some(1),
+                    end: Some(2),
+                    text: Some(String::new()),
+                    cursor: None,
+                }
+            ))
+            .is_err()
+        );
     }
 
     #[test]

@@ -136,11 +136,32 @@ pub fn validate_payload(payload: &EventPayload) -> Result<(), LogError> {
                 return Err(LogError::InvalidPayload("text change is a no-op".into()));
             }
         }
+        EventPayload::HistoryUndo {
+            start, end, text, ..
+        }
+        | EventPayload::HistoryRedo {
+            start, end, text, ..
+        } => {
+            if start.is_some() != end.is_some() {
+                return Err(LogError::InvalidPayload(
+                    "undo/redo requires both start and end when either is given".into(),
+                ));
+            }
+            if let (Some(s), Some(e)) = (start, end) {
+                if s > e {
+                    return Err(LogError::InvalidPayload(
+                        "undo/redo range start exceeds end".into(),
+                    ));
+                }
+            } else if text.as_deref().is_some_and(|t| !t.is_empty()) {
+                return Err(LogError::InvalidPayload(
+                    "undo/redo text requires start and end".into(),
+                ));
+            }
+        }
         EventPayload::CursorMove { .. }
         | EventPayload::SelectionSet { .. }
         | EventPayload::SelectionClear
-        | EventPayload::HistoryUndo
-        | EventPayload::HistoryRedo
         | EventPayload::EditorStart
         | EventPayload::EditorEnd => {}
     }
@@ -159,6 +180,7 @@ mod tests {
             seq,
             t_ms,
             client_ts_ms: Some(t_ms),
+            client_seq: None,
             kind: payload.kind(),
             payload,
         }
@@ -201,6 +223,7 @@ mod tests {
             seq: 0,
             t_ms: 0,
             client_ts_ms: None,
+            client_seq: None,
             kind: EventKind::TextDelete,
             payload: EventPayload::TextInsert {
                 pos: 0,
@@ -209,5 +232,48 @@ mod tests {
         }]);
         let err = validate_log(&log).unwrap_err();
         assert!(matches!(err, LogError::InvalidKind { .. }));
+    }
+
+    #[test]
+    fn undo_redo_payload_validation_enforces_paired_bounded_ranges() {
+        let ok = EventPayload::HistoryUndo {
+            start: Some(2),
+            end: Some(2),
+            text: Some("x".into()),
+            cursor: Some(3),
+        };
+        validate_payload(&ok).unwrap();
+        let legacy = EventPayload::HistoryRedo {
+            start: None,
+            end: None,
+            text: None,
+            cursor: None,
+        };
+        validate_payload(&legacy).unwrap();
+        for bad in [
+            EventPayload::HistoryUndo {
+                start: Some(1),
+                end: None,
+                text: None,
+                cursor: None,
+            },
+            EventPayload::HistoryUndo {
+                start: Some(4),
+                end: Some(2),
+                text: None,
+                cursor: None,
+            },
+            EventPayload::HistoryRedo {
+                start: None,
+                end: None,
+                text: Some("x".into()),
+                cursor: None,
+            },
+        ] {
+            assert!(matches!(
+                validate_payload(&bad),
+                Err(LogError::InvalidPayload(_))
+            ));
+        }
     }
 }

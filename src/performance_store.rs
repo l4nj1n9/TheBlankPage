@@ -325,6 +325,7 @@ pub async fn start_performance(
             seq: 0,
             t_ms: 0,
             client_ts_ms: None,
+            client_seq: None,
             kind: crate::events::model::EventKind::EditorStart,
             payload: crate::events::model::EventPayload::EditorStart,
         };
@@ -345,26 +346,45 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
             to: PerformanceStatus::Completed,
         });
     }
-    // Emit editor.end marker (idempotent enough for retries: only if last isn't already end).
-    let last = crate::events::store::read_events(pool, &perf.log_id)
-        .await
-        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
-    let already_ended = matches!(
-        last.last().map(|e| &e.payload),
-        Some(crate::events::model::EventPayload::EditorEnd)
-    );
-    if !already_ended {
+    // Emit editor.end marker with an authoritative, monotonic t_ms measured from
+    // actual_started_at (never t_ms=0 on non-empty logs, which would reset durationMs).
+    for _ in 0..3 {
+        let last = crate::events::store::read_events(pool, &perf.log_id)
+            .await
+            .map_err(|e| PerformanceError::InvalidInput(e.to_string()))?;
+        let already_ended = matches!(
+            last.last().map(|e| &e.payload),
+            Some(crate::events::model::EventPayload::EditorEnd)
+        );
+        if already_ended {
+            break;
+        }
         let seq = last.last().map(|e| e.seq + 1).unwrap_or(0);
+        let last_t_ms = last.last().map(|e| e.t_ms).unwrap_or(0);
+        let t_ms = elapsed_ms_since_start(perf.actual_started_at.as_deref())
+            .unwrap_or(last_t_ms)
+            .max(last_t_ms);
         let end_event = crate::events::model::EventEnvelope {
             event_id: uuid::Uuid::new_v4().to_string(),
             schema_version: 2,
             seq,
-            t_ms: 0,
+            t_ms,
             client_ts_ms: None,
+            client_seq: None,
             kind: crate::events::model::EventKind::EditorEnd,
             payload: crate::events::model::EventPayload::EditorEnd,
         };
-        let _ = crate::events::store::append_event(pool, &perf.log_id, &end_event).await;
+        match crate::events::store::append_event(pool, &perf.log_id, &end_event).await {
+            Ok(true) => break,
+            Ok(false) => break, // concurrent writer with same event_id: already persisted
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("event_log_events.seq") {
+                    continue;
+                }
+                return Err(PerformanceError::InvalidInput(msg));
+            }
+        }
     }
 
     let final_text = compute_final_text(pool, &perf.log_id).await?;
@@ -940,7 +960,20 @@ async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, P
     }
 }
 
-pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, PerformanceError> {
+/// Milliseconds elapsed since `actual_started_at` (RFC3339), clamped at 0.
+pub fn elapsed_ms_since_start(actual_started_at: Option<&str>) -> Option<u64> {
+    let s = actual_started_at?;
+    let start = OffsetDateTime::parse(s, &Rfc3339).ok()?;
+    let delta_ms = (OffsetDateTime::now_utc() - start).whole_milliseconds();
+    Some(delta_ms.max(0) as u64)
+}
+
+/// Ends active performances past their mandatory planned end (`end_at_scheduled_time = 1`).
+/// Returns the newly ended performances so callers can broadcast `editor_end` over WS.
+/// Performances without mandatory ending continue past planned end (v1 §10, §13).
+pub async fn complete_expired_performances(
+    pool: &SqlitePool,
+) -> Result<Vec<Performance>, PerformanceError> {
     let now = now_rfc3339();
     // End performances whose planned end (start + duration) has passed and end_at_scheduled_time is set.
     let rows = sqlx::query(
@@ -949,7 +982,7 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
     )
     .fetch_all(pool)
     .await?;
-    let mut count = 0u64;
+    let mut ended = Vec::new();
     let now_dt = OffsetDateTime::parse(&now, &Rfc3339).unwrap_or(OffsetDateTime::UNIX_EPOCH);
     for row in rows {
         use sqlx::Row;
@@ -966,7 +999,7 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
         // Reuse normal end path so we emit editor.end, compute final text, and create
         // a linked revision when needed.
         match end_performance(pool, &id).await {
-            Ok(_) => count += 1,
+            Ok(p) => ended.push(p),
             Err(PerformanceError::InvalidTransition { .. })
             | Err(PerformanceError::Conflict(_)) => {
                 // Likely raced with manual end; ignore.
@@ -974,7 +1007,7 @@ pub async fn complete_expired_performances(pool: &SqlitePool) -> Result<u64, Per
             Err(e) => return Err(e),
         }
     }
-    Ok(count)
+    Ok(ended)
 }
 
 pub async fn list_active_performances(
@@ -1139,8 +1172,8 @@ mod tests {
         .unwrap();
         let _started = start_performance(&pool, &p.id).await.unwrap();
 
-        let n = complete_expired_performances(&pool).await.unwrap();
-        assert_eq!(n, 1);
+        let ended_perfs = complete_expired_performances(&pool).await.unwrap();
+        assert_eq!(ended_perfs.len(), 1);
 
         let ended = get_performance(&pool, &p.id).await.unwrap().unwrap();
         assert_eq!(ended.status, PerformanceStatus::Completed);
@@ -1152,6 +1185,76 @@ mod tests {
         assert_eq!(revs.len(), 1);
         assert_eq!(revs[0].source.as_str(), "performance");
         assert_eq!(revs[0].performance_id.as_deref(), Some(p.id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn non_mandatory_overrun_is_not_auto_ended_and_editor_end_is_monotonic() {
+        let pool = test_pool().await;
+        // Overdue planned start 1h ago, duration 1min, but end_at_scheduled_time = false.
+        let planned = (OffsetDateTime::now_utc() - Duration::hours(1))
+            .format(&Rfc3339)
+            .unwrap();
+        let p = create_performance(
+            &pool,
+            CreatePerformanceInput {
+                title: "Overrun".into(),
+                description: None,
+                planned_start_at: Some(planned),
+                planned_duration_minutes: Some(1),
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: Some(false),
+                show_spectator_count: None,
+                scheduled: Some(true),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        start_performance(&pool, &p.id).await.unwrap();
+        // Insert an event far in the future of server clock to prove monotonic clamp holds.
+        crate::events::store::append_event(
+            &pool,
+            &p.log_id,
+            &crate::events::EventEnvelope {
+                event_id: "future-ts".into(),
+                schema_version: 2,
+                seq: 1,
+                t_ms: 9_999_999,
+                client_ts_ms: None,
+                client_seq: None,
+                kind: crate::events::EventKind::TextInsert,
+                payload: crate::events::EventPayload::TextInsert {
+                    pos: 0,
+                    text: "abc".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        let ended = complete_expired_performances(&pool).await.unwrap();
+        assert!(
+            ended.is_empty(),
+            "non-mandatory overrun must continue past planned end"
+        );
+        assert_eq!(
+            get_performance(&pool, &p.id).await.unwrap().unwrap().status,
+            PerformanceStatus::Active
+        );
+
+        end_performance(&pool, &p.id).await.unwrap();
+        let evs = crate::events::store::read_events(&pool, &p.log_id)
+            .await
+            .unwrap();
+        let last = evs.last().unwrap();
+        assert_eq!(last.kind, crate::events::EventKind::EditorEnd);
+        assert_eq!(last.t_ms, 9_999_999, "editor_end t_ms must be monotonic");
+        assert_eq!(last.seq, 2);
+        crate::events::format::validate_log(&crate::events::EventLog::new(evs)).unwrap();
     }
 
     #[tokio::test]
@@ -1252,6 +1355,7 @@ mod tests {
             seq: 1,
             t_ms: 1,
             client_ts_ms: None,
+            client_seq: None,
             kind: crate::events::model::EventKind::TextInsert,
             payload: crate::events::model::EventPayload::TextInsert {
                 pos: 5,
@@ -1365,6 +1469,7 @@ mod tests {
                 seq: 1,
                 t_ms: 1,
                 client_ts_ms: None,
+                client_seq: None,
                 kind: crate::events::EventKind::EditorStart,
                 payload: crate::events::EventPayload::EditorStart,
             },

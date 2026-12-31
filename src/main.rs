@@ -47,7 +47,6 @@ async fn main() {
     let tick_pool = pool.clone();
     let tick_hub = state.hub.clone();
     let tick_config = config.clone();
-    let grace = config.unbounded_disconnect_grace_seconds;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
@@ -78,6 +77,13 @@ async fn main() {
                 Ok(report) => {
                     for perf in report.started {
                         tracing::info!(performance_id = %perf.id, "auto-started scheduled performance (start_at_time)");
+                        the_blank_page::live::broadcast_latest_lifecycle_event(
+                            &tick_pool,
+                            &tick_hub,
+                            &perf.log_id,
+                            the_blank_page::events::EventKind::EditorStart,
+                        )
+                        .await;
                         the_blank_page::routes::performances::notify_live_start_background(
                             &tick_pool,
                             &tick_config,
@@ -101,39 +107,24 @@ async fn main() {
                 Err(err) => tracing::error!(%err, "scheduled auto-start tick failed"),
             }
 
+            // Mandatory end at scheduled end time only (v1 §10, §13).
+            // An author disconnect NEVER ends a performance: the session continues
+            // on the server and the author may reconnect from the dashboard.
             match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await
             {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(count = n, "auto-completed expired performances"),
-                Err(err) => tracing::error!(%err, "performance expiry tick failed"),
-            }
-
-            if let Ok(active) =
-                the_blank_page::performance_store::list_active_performances(&tick_pool).await
-            {
-                for perf in active {
-                    if perf.planned_duration_seconds.is_some() && perf.planned_start_at.is_some() {
-                        continue;
-                    }
-                    if let Some(disconnected_at) =
-                        tick_hub.author_disconnected_since(&perf.log_id).await
-                    {
-                        if disconnected_at.elapsed() >= std::time::Duration::from_secs(grace) {
-                            match the_blank_page::performance_store::end_performance(
-                                &tick_pool, &perf.id,
-                            )
-                            .await
-                            {
-                                Ok(_) => {
-                                    tracing::info!(performance_id = %perf.id, "auto-completed unbounded performance after disconnect grace")
-                                }
-                                Err(err) => {
-                                    tracing::error!(%err, performance_id = %perf.id, "failed to auto-complete unbounded performance")
-                                }
-                            }
-                        }
+                Ok(ended) => {
+                    for perf in &ended {
+                        tracing::info!(performance_id = %perf.id, "auto-completed performance at mandatory end");
+                        the_blank_page::live::broadcast_latest_lifecycle_event(
+                            &tick_pool,
+                            &tick_hub,
+                            &perf.log_id,
+                            the_blank_page::events::EventKind::EditorEnd,
+                        )
+                        .await;
                     }
                 }
+                Err(err) => tracing::error!(%err, "performance expiry tick failed"),
             }
         }
     });

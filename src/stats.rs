@@ -1387,6 +1387,7 @@ mod tests {
                     seq: next_seq as u64,
                     t_ms: 0,
                     client_ts_ms: None,
+                    client_seq: None,
                     kind: crate::events::model::EventKind::TextInsert,
                     payload: crate::events::model::EventPayload::TextInsert {
                         pos: 0,

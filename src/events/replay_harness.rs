@@ -52,6 +52,7 @@ pub fn fixture_events(log_id: &str) -> Vec<EventEnvelope> {
             seq: i as u64,
             t_ms: (i as u64) * 10,
             client_ts_ms: Some((i as u64) * 10),
+            client_seq: None,
             kind: payload.kind(),
             payload,
         })
