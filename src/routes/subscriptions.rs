@@ -605,6 +605,9 @@ pub struct PushSubscribeForm {
     pub p256dh: String,
     pub auth: String,
     pub csrf_token: Option<String>,
+    /// Optional audience selector: `"author"` registers the browser for private author
+    /// alerts (only honored when the request carries a valid author session).
+    pub audience: Option<String>,
 }
 
 pub async fn push_subscribe(
@@ -663,11 +666,19 @@ pub async fn push_subscribe(
         }
         Err(r) => return r,
     }
+    // Author push audience is strictly opt-in AND requires a valid author session so
+    // unauthenticated callers can never subscribe to private author notifications.
+    let wants_author = form.audience.as_deref() == Some("author");
+    let is_author = if wants_author {
+        crate::auth::check_auth(&state, &headers).await.is_ok()
+    } else {
+        false
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let res = sqlx::query(
-        "INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, unsubscribed_at) VALUES (?1,?2,?3,?4,?5,NULL)
-         ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, unsubscribed_at=NULL"
-    ).bind(id).bind(endpoint).bind(p256dh).bind(auth).bind(now_rfc3339())
+        "INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, unsubscribed_at, is_author) VALUES (?1,?2,?3,?4,?5,NULL,?6)
+         ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, unsubscribed_at=NULL, is_author=excluded.is_author"
+    ).bind(id).bind(endpoint).bind(p256dh).bind(auth).bind(now_rfc3339()).bind(if is_author { 1i64 } else { 0i64 })
     .execute(&state.db).await;
     match res {
         Ok(_) => (StatusCode::OK, "ok").into_response(),

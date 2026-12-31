@@ -409,18 +409,104 @@ pub(crate) async fn notify_live_start(
         return;
     }
     let base = crate::base_url::resolve_public_base_url(&state.db, &state.config, headers).await;
+    notify_live_start_with_base(&state.db, perf, &base).await;
+}
+
+/// Background-safe variant of `notify_live_start` for server-side `start_at_time` starts
+/// where no HTTP request headers exist. Uses `PUBLIC_BASE_URL` / `site_settings` / bind addr.
+pub async fn notify_live_start_background(
+    pool: &sqlx::SqlitePool,
+    config: &crate::config::Config,
+    perf: &crate::performance::Performance,
+) {
+    if !performance_store::is_public_performance(perf) {
+        return;
+    }
+    let base = crate::base_url::resolve_public_base_url_background(pool, config).await;
+    notify_live_start_with_base(pool, perf, &base).await;
+}
+
+async fn notify_live_start_with_base(
+    pool: &sqlx::SqlitePool,
+    perf: &crate::performance::Performance,
+    base: &str,
+) {
     let body = format!(
         "Live now: {}\n\nWatch live: {}/performances/{}",
         perf.title, base, perf.id
     );
     crate::mail::spawn_notify_subscribers(
-        state.db.clone(),
+        pool.to_owned(),
         format!("Live now: {}", perf.title),
         body.clone(),
-        base,
+        base.to_string(),
         Some(perf.id.clone()),
     );
-    crate::push::spawn_notify_push(state.db.clone(), "Performance is live".into(), body);
+    crate::push::spawn_notify_push(pool.to_owned(), "Performance is live".into(), body);
+}
+
+/// Notify the author (email where SMTP is configured + author-only push where VAPID and an
+/// author push subscription exist) that an auto-start or automatic window-opening failed.
+/// Deduplicated atomically via `claim_auto_start_alert` so multiple tabs/ticks never spam.
+pub async fn notify_author_auto_start_failure(
+    pool: &sqlx::SqlitePool,
+    config: &crate::config::Config,
+    perf_id: &str,
+    title: &str,
+    reason: &str,
+    popup_blocked: bool,
+) {
+    match performance_store::claim_auto_start_alert(pool, perf_id).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            tracing::error!(%e, performance_id = perf_id, "failed to claim auto-start alert");
+            return;
+        }
+    }
+    let base = crate::base_url::resolve_public_base_url_background(pool, config).await;
+    let session_url = format!("{base}/author/performances/{perf_id}");
+    let (subject, body) = if popup_blocked {
+        (
+            format!("Automatic window opening blocked: {title}"),
+            format!(
+                "Your browser blocked the automatic opening of the live performance window for \"{title}\" at the scheduled time.\n\
+                 The session itself is started and recorded by the server independently of popups.\n\
+                 Open or enter the live session manually: {session_url}\n\n\
+                 To avoid this next time, allow popups for this site in your browser settings and run the popup test again."
+            ),
+        )
+    } else {
+        (
+            format!("Scheduled auto-start failed: {title}"),
+            format!(
+                "The scheduled performance \"{title}\" could not be started automatically at its planned time.\n\
+                 Reason: {reason}\n\n\
+                 Start or manage it manually here: {session_url}\n\
+                 Manage upcoming performances: {base}/author/performances/upcoming"
+            ),
+        )
+    };
+
+    let smtp_ready = crate::mail::load_settings(pool)
+        .await
+        .map(|s| s.is_configured())
+        .unwrap_or(false);
+    if smtp_ready {
+        let email: Option<String> = sqlx::query_scalar("SELECT email FROM author LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        if let Some(to) = email.filter(|e| !e.trim().is_empty()) {
+            if let Err(e) = crate::mail::enqueue_mail(pool, &to, &subject, &body, None).await {
+                tracing::error!(%e, "failed to enqueue author auto-start failure email");
+            } else {
+                crate::mail::trigger_mail_drain(pool.clone());
+            }
+        }
+    }
+    crate::push::spawn_notify_author_push(pool.to_owned(), subject, body);
 }
 
 pub async fn end_performance(
@@ -581,6 +667,452 @@ pub async fn restore_performance(
     }
     match performance_store::restore_performance(&state.db, &id).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+fn form_flag_true(v: Option<&str>) -> bool {
+    matches!(
+        v.map(str::trim),
+        Some("true") | Some("1") | Some("on") | Some("yes")
+    )
+}
+
+fn safe_local_redirect(target: Option<String>, default_to: &str) -> String {
+    match target.map(|s| s.trim().to_string()) {
+        Some(t)
+            if t.starts_with('/')
+                && !t.starts_with("//")
+                && !t.contains('\\')
+                && !t.chars().any(|c| c.is_control()) =>
+        {
+            t
+        }
+        _ => default_to.to_string(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartAtTimeForm {
+    pub csrf_token: String,
+    pub enabled: Option<String>,
+    pub redirect_to: Option<String>,
+}
+
+/// Toggle the persistent `start_at_time` property (spec v1 §8.2) from the hero or edit page.
+pub async fn set_start_at_time(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<StartAtTimeForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let enabled = form_flag_true(form.enabled.as_deref());
+    match performance_store::set_start_at_time(&state.db, &id, enabled).await {
+        Ok(_) => {
+            let default = format!("/author/performances/{id}/edit");
+            Redirect::to(&safe_local_redirect(form.redirect_to, &default)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AutoOpenFailedForm {
+    pub csrf_token: String,
+}
+
+/// Client-side report that the browser blocked automatic opening of the live window at
+/// the scheduled time (spec v1 §8.2: "the author is notified by push and email where
+/// configured"). Deduplicated and restricted to the author's own notification channels.
+pub async fn report_auto_open_failed(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<AutoOpenFailedForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    match state
+        .check_rate_for(
+            &headers,
+            &format!("auto-open-failed:{id}"),
+            10,
+            std::time::Duration::from_secs(600),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many automatic-opening reports.",
+            )
+                .into_response();
+        }
+        Err(r) => return r,
+    }
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    if !perf.start_at_time
+        || !matches!(
+            perf.status,
+            crate::performance::PerformanceStatus::Scheduled
+                | crate::performance::PerformanceStatus::Draft
+                | crate::performance::PerformanceStatus::Active
+        )
+    {
+        return (StatusCode::OK, "ignored").into_response();
+    }
+    notify_author_auto_start_failure(
+        &state.db,
+        &state.config,
+        &perf.id,
+        &perf.title,
+        "browser blocked automatic window opening",
+        true,
+    )
+    .await;
+    (StatusCode::OK, "ok").into_response()
+}
+
+#[derive(Template)]
+#[template(path = "author_upcoming_hero.html")]
+struct UpcomingHeroTemplate {
+    has_hero: bool,
+    performance_id: String,
+    title: String,
+    status: String,
+    planned_start_at: String,
+    planned_start_display: String,
+    timezone_label: String,
+    planned_ms: i64,
+    server_now_ms: i64,
+    start_at_time: bool,
+    start_due: bool,
+    lead_minutes: i64,
+    csrf_token: String,
+}
+
+/// HTML fragment for the upcoming-performance hero (spec v1 §8.1), loaded on author pages.
+pub async fn upcoming_hero(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let lead_row: Option<i64> =
+        sqlx::query_scalar("SELECT upcoming_hero_lead_minutes FROM site_settings WHERE id=1")
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    let lead_minutes = lead_row.unwrap_or(15).clamp(0, 1440);
+    let modifier = format!("+{lead_minutes} minutes");
+    let perf_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM performances WHERE status='scheduled' AND trashed_at IS NULL \
+         AND planned_start_at IS NOT NULL AND julianday(planned_start_at) <= julianday('now', ?1) \
+         ORDER BY julianday(planned_start_at) ASC, rowid ASC LIMIT 1",
+    )
+    .bind(&modifier)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+
+    let now = time::OffsetDateTime::now_utc();
+    let server_now_ms = (now.unix_timestamp_nanos() / 1_000_000) as i64;
+    let tz = crate::tz::load_site_timezone(&state.db).await;
+    let (time_format, _) = crate::datetime::load_display_prefs(&state.db).await;
+    let tpl = match perf_id {
+        Some(pid) => match performance_store::get_performance(&state.db, &pid).await {
+            Ok(Some(perf)) => {
+                let planned = perf.planned_start_at.clone().unwrap_or_default();
+                let parsed = time::OffsetDateTime::parse(
+                    &planned,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .ok();
+                let planned_ms = parsed
+                    .map(|dt| (dt.unix_timestamp_nanos() / 1_000_000) as i64)
+                    .unwrap_or(0);
+                let start_due = parsed.map(|dt| now >= dt).unwrap_or(false);
+                UpcomingHeroTemplate {
+                    has_hero: true,
+                    performance_id: perf.id,
+                    title: perf.title,
+                    status: perf.status.as_str().to_string(),
+                    planned_start_display: crate::datetime::format_display_tz(
+                        &planned,
+                        &time_format,
+                        &tz,
+                    ),
+                    planned_start_at: planned,
+                    timezone_label: tz.name.clone(),
+                    planned_ms,
+                    server_now_ms,
+                    start_at_time: perf.start_at_time,
+                    start_due,
+                    lead_minutes,
+                    csrf_token: csrf.clone(),
+                }
+            }
+            _ => empty_hero(lead_minutes, server_now_ms, &tz.name, csrf.clone()),
+        },
+        None => empty_hero(lead_minutes, server_now_ms, &tz.name, csrf.clone()),
+    };
+
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
+    );
+    h.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    (h, Html(tpl.render().unwrap_or_else(|_| String::new()))).into_response()
+}
+
+fn empty_hero(
+    lead_minutes: i64,
+    server_now_ms: i64,
+    tz_label: &str,
+    csrf: String,
+) -> UpcomingHeroTemplate {
+    UpcomingHeroTemplate {
+        has_hero: false,
+        performance_id: String::new(),
+        title: String::new(),
+        status: String::new(),
+        planned_start_at: String::new(),
+        planned_start_display: String::new(),
+        timezone_label: tz_label.to_string(),
+        planned_ms: 0,
+        server_now_ms,
+        start_at_time: false,
+        start_due: false,
+        lead_minutes,
+        csrf_token: csrf,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "performance_edit.html")]
+struct PerformanceEditTemplate {
+    performance_id: String,
+    title: String,
+    description: String,
+    status: String,
+    planned_start_local: String,
+    planned_duration_minutes: String,
+    target_kind: String,
+    target_value: String,
+    visibility: String,
+    start_at_time: bool,
+    end_at_scheduled_time: bool,
+    show_spectator_count: bool,
+    edit_block_reason: String,
+    timezone_name: String,
+    csrf_token: String,
+    show_repo_link: bool,
+    saved: bool,
+    error: String,
+}
+
+fn parse_edit_target_kind(v: Option<String>) -> Result<Option<TargetKind>, String> {
+    match empty_to_none(v).as_deref() {
+        None => Ok(None),
+        Some("words") => Ok(Some(TargetKind::Words)),
+        Some("characters") | Some("chars") | Some("chars_no_spaces") => {
+            Ok(Some(TargetKind::Characters))
+        }
+        Some(_) => Err("invalid target_kind".to_string()),
+    }
+}
+
+pub async fn edit_performance_page(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) if p.status != crate::performance::PerformanceStatus::Trashed => p,
+        Ok(_) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let csrf =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
+    let tz = crate::tz::load_site_timezone(&state.db).await;
+    let block_reason = performance_store::edit_block_reason(&perf, time::OffsetDateTime::now_utc());
+    let tpl = PerformanceEditTemplate {
+        performance_id: perf.id.clone(),
+        title: perf.title.clone(),
+        description: perf.description.clone(),
+        status: perf.status.as_str().to_string(),
+        planned_start_local: perf
+            .planned_start_at
+            .as_deref()
+            .map(|s| crate::tz::to_local_input_value(s, &tz))
+            .unwrap_or_default(),
+        planned_duration_minutes: perf
+            .planned_duration_seconds
+            .map(|s| (s / 60).to_string())
+            .unwrap_or_default(),
+        target_kind: perf
+            .target_kind
+            .map(|t| t.as_str().to_string())
+            .unwrap_or_default(),
+        target_value: perf.target_value.map(|v| v.to_string()).unwrap_or_default(),
+        visibility: if perf.published || perf.visibility == "public" {
+            "public".to_string()
+        } else {
+            "private".to_string()
+        },
+        start_at_time: perf.start_at_time,
+        end_at_scheduled_time: perf.end_at_scheduled_time,
+        show_spectator_count: perf.show_spectator_count,
+        edit_block_reason: block_reason.unwrap_or_default(),
+        timezone_name: tz.name.clone(),
+        csrf_token: csrf.clone(),
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+        saved: q.get("saved").map(|v| v == "1").unwrap_or(false),
+        error: q.get("err").map(|s| s.as_str()).unwrap_or("").to_string(),
+    };
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(
+        axum::http::header::SET_COOKIE,
+        crate::auth::csrf_cookie(&csrf, state.config.cookie_secure)
+            .parse()
+            .unwrap(),
+    );
+    (
+        h,
+        Html(tpl.render().unwrap_or_else(|_| "template error".into())),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EditPerformanceForm {
+    pub csrf_token: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub planned_start_local: Option<String>,
+    pub planned_duration_minutes: Option<String>,
+    pub target_kind: Option<String>,
+    pub target_value: Option<String>,
+    pub visibility: Option<String>,
+    pub start_at_time: Option<String>,
+    pub end_at_scheduled_time: Option<String>,
+    pub show_spectator_count: Option<String>,
+    pub notify_subscribers: Option<String>,
+}
+
+pub async fn update_performance(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<EditPerformanceForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let site_tz = crate::tz::load_site_timezone(&state.db).await;
+    let planned_start_at = match empty_to_none(form.planned_start_local) {
+        None => None,
+        Some(local) => match crate::tz::parse_local_to_utc_rfc3339(&local, &site_tz) {
+            Some(utc) => Some(utc),
+            None => {
+                return (StatusCode::BAD_REQUEST, "invalid planned_start_local").into_response();
+            }
+        },
+    };
+    let planned_duration_minutes =
+        match parse_optional_i64("planned_duration_minutes", form.planned_duration_minutes) {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        };
+    let target_kind = match parse_edit_target_kind(form.target_kind) {
+        Ok(k) => k,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let target_value = match parse_optional_i64("target_value", form.target_value) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let is_public = form.visibility.as_deref() == Some("public");
+    let input = performance_store::UpdatePerformanceInput {
+        title: form.title,
+        description: form.description.unwrap_or_default(),
+        planned_start_at,
+        planned_duration_minutes,
+        target_kind,
+        target_value,
+        start_at_time: form_flag_true(form.start_at_time.as_deref()),
+        end_at_scheduled_time: form_flag_true(form.end_at_scheduled_time.as_deref()),
+        show_spectator_count: form_flag_true(form.show_spectator_count.as_deref()),
+        published: is_public,
+        visibility_public: is_public,
+    };
+    match performance_store::update_scheduled_performance(&state.db, &id, input).await {
+        Ok(updated) => {
+            if form_flag_true(form.notify_subscribers.as_deref())
+                && is_public
+                && updated.status == crate::performance::PerformanceStatus::Scheduled
+            {
+                let base =
+                    crate::base_url::resolve_public_base_url(&state.db, &state.config, &headers)
+                        .await;
+                let (time_format, tz) = crate::datetime::load_display_prefs(&state.db).await;
+                let when = updated
+                    .planned_start_at
+                    .as_deref()
+                    .map(|s| crate::datetime::format_display_tz(s, &time_format, &tz))
+                    .unwrap_or_else(|| "to be announced".into());
+                let body = format!(
+                    "A scheduled performance was updated: {}\nWhen: {}\n\nView: {}/performances/{}",
+                    updated.title, when, base, updated.id
+                );
+                crate::mail::spawn_notify_subscribers(
+                    state.db.clone(),
+                    format!("Performance updated: {}", updated.title),
+                    body.clone(),
+                    base,
+                    Some(updated.id.clone()),
+                );
+                crate::push::spawn_notify_push(
+                    state.db.clone(),
+                    format!("Performance updated: {}", updated.title),
+                    body,
+                );
+            }
+            Redirect::to(&format!("/author/performances/{id}/edit?saved=1")).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
@@ -946,7 +1478,7 @@ pub async fn performance_page(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let target = match (perf.target_kind, perf.target_value) {
-        (Some(k), Some(v)) => format!("{} {}", v, k.as_str()),
+        (Some(k), Some(v)) => format!("{} {}", v, k.display_label()),
         _ => "None".to_string(),
     };
     let spectators = if perf.show_spectator_count {
@@ -1160,6 +1692,7 @@ pub struct AuthorPerfListItem {
     pub time: String,
     pub status: String,
     pub planned_start_at: String,
+    pub start_at_time: bool,
 }
 
 #[derive(Template)]
@@ -1207,10 +1740,23 @@ pub async fn author_upcoming_performances_page(
                 time,
                 status: p.status.as_str().to_string(),
                 planned_start_at,
+                start_at_time: p.start_at_time,
             }
         })
         .collect();
-    items.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
+    items.sort_by(|a, b| {
+        let ta = time::OffsetDateTime::parse(
+            &a.planned_start_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .ok();
+        let tb = time::OffsetDateTime::parse(
+            &b.planned_start_at,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .ok();
+        ta.cmp(&tb)
+    });
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
@@ -1266,6 +1812,7 @@ pub async fn author_past_performances_page(
                 time,
                 status: p.status.as_str().to_string(),
                 planned_start_at,
+                start_at_time: p.start_at_time,
             }
         })
         .collect();

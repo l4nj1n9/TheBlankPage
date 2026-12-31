@@ -1,0 +1,51 @@
+<div data-upcoming-hero-fragment style="width:100%;">
+  {% if has_hero %}
+  <aside class="author-upcoming-hero form-card" data-upcoming-hero
+         data-performance-id="{{ performance_id }}"
+         data-status="{{ status }}"
+         data-planned-start-at="{{ planned_start_at }}"
+         data-planned-ms="{{ planned_ms }}"
+         data-server-now-ms="{{ server_now_ms }}"
+         data-start-at-time="{% if start_at_time %}true{% else %}false{% endif %}"
+         data-csrf-token="{{ csrf_token }}"
+         aria-label="Upcoming performance"
+         style="margin:.75rem 0; border-left:4px solid #4f46e5;">
+    <p class="eyebrow">Next performance · auto-start lead window {{ lead_minutes }} min</p>
+    <h2 style="margin:.2rem 0 .4rem;"><a href="/author/performances/{{ performance_id }}/edit">{{ title }}</a></h2>
+    <p class="muted">Planned start: <strong>{{ planned_start_display }}</strong> ({{ timezone_label }}) · <span data-hero-countdown>…</span></p>
+
+    <div style="display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin:.6rem 0;">
+      <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="{% if start_due %}btn-primary{% else %}btn-secondary{% endif %}" data-hero-start-btn style="{% if start_due %}font-weight:700; padding:.65rem 1.2rem;{% endif %}">Start now</button>
+      </form>
+      <a class="btn-secondary" href="/author/performances/{{ performance_id }}">Open live session</a>
+      <a class="btn-secondary" href="/author/performances/{{ performance_id }}/edit">Edit</a>
+
+      <form method="post" action="/author/performances/{{ performance_id }}/start-at-time"
+            data-start-at-time-form style="display:inline-flex; align-items:center; gap:.35rem; margin:0;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="redirect_to" value="/author/performances/{{ performance_id }}/edit" />
+        <label class="check" style="margin:0;">
+          <input type="checkbox" name="enabled" value="true" data-start-at-time-checkbox data-hero-start-at-time-switch {% if start_at_time %}checked{% endif %} />
+          <span><strong>Start at time</strong></span>
+        </label>
+        <noscript><button type="submit" class="btn-secondary">Apply</button></noscript>
+      </form>
+    </div>
+    <p class="help" data-hero-due-note {% if !start_due %}hidden{% endif %}><strong>Planned start time has arrived.</strong> Use “Start now” or enable “Start at time”.</p>
+
+    <form method="post" action="/author/performances/{{ performance_id }}/cancel"
+          data-hero-cancel-form style="display:flex; gap:.4rem; flex-wrap:wrap; align-items:center; margin-top:.4rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="text" name="cancel_message" placeholder="Optional apology / explanation" maxlength="2000" style="flex:1; min-width:200px;" />
+      <button type="submit" class="btn-secondary">Cancel</button>
+    </form>
+
+    <p class="help" data-hero-feedback role="status" aria-live="polite"></p>
+    <p class="help" data-hero-popup-warning role="alert" hidden style="color:#b91c1c;"></p>
+    <p><button type="button" class="btn-secondary" data-enable-author-push hidden>Enable author push alerts on this browser</button></p>
+    <p class="help muted">The session itself starts and records on the server even if this tab is closed or a popup is blocked. Browsers may still block automatic window opening; enabling “Start at time” immediately tests popup permission, and if automatic window opening fails at the scheduled time you are notified by email and author push where configured. Browser popup behavior varies and has not been verified by an automated cross-browser spike.</p>
+  </aside>
+  {% endif %}
+</div>

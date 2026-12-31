@@ -84,6 +84,26 @@ impl TargetKind {
             _ => None,
         }
     }
+
+    /// Human-readable target unit label shown to authors and readers.
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Words => "words",
+            Self::Characters => "characters (no spaces)",
+        }
+    }
+
+    /// Count how much of `text` satisfies a target of this kind.
+    /// - `Words`: whitespace-delimited words (`split_whitespace`), matching stats and public pages.
+    /// - `Characters`: non-whitespace characters ("Characters (no spaces)" label), counted as
+    ///   Unicode scalar values (`chars().count()` of non-whitespace), matching `web/src/author.js`
+    ///   (`Array.from(markdown.replace(/\s/g, '')).length`) and `chars_no_spaces` data-target-type.
+    pub fn count_achieved(self, text: &str) -> i64 {
+        match self {
+            Self::Words => text.split_whitespace().count() as i64,
+            Self::Characters => text.chars().filter(|c| !c.is_whitespace()).count() as i64,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,5 +186,27 @@ impl std::error::Error for PerformanceError {}
 impl From<sqlx::Error> for PerformanceError {
     fn from(e: sqlx::Error) -> Self {
         Self::Db(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_kind_counts_words_and_characters_no_spaces_consistently() {
+        assert_eq!(TargetKind::Words.count_achieved("one two\nthree  four"), 4);
+        assert_eq!(TargetKind::Words.count_achieved("   \n\t "), 0);
+        assert_eq!(
+            TargetKind::Characters.count_achieved("ab cd\n\tef\u{00a0}g🚀"),
+            8,
+            "spaces, newlines, tabs and NBSP excluded; Unicode code points counted"
+        );
+        assert_eq!(TargetKind::Characters.count_achieved(" \n\t"), 0);
+        assert_eq!(
+            TargetKind::Characters.display_label(),
+            "characters (no spaces)"
+        );
+        assert_eq!(TargetKind::Characters.as_str(), "characters");
     }
 }

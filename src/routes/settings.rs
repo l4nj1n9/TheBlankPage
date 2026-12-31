@@ -28,6 +28,7 @@ struct SettingsTemplate {
     show_repo_link: bool,
     new_revision_default_visibility: String,
     public_base_url: String,
+    upcoming_hero_lead_minutes: i64,
     mail_queue_pending: i64,
     mail_queue_dead: i64,
     mail_dead_letters: Vec<MailDeadItem>,
@@ -52,6 +53,7 @@ struct SettingsRow {
     show_repo_link: bool,
     new_revision_default_visibility: String,
     public_base_url: String,
+    upcoming_hero_lead_minutes: i64,
 }
 
 #[derive(Clone)]
@@ -63,7 +65,7 @@ struct AuthorRow {
 }
 
 async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
-    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility, public_base_url FROM site_settings WHERE id=1")
+    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility, public_base_url, upcoming_hero_lead_minutes FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
     Ok(SettingsRow {
@@ -78,6 +80,7 @@ async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
         show_repo_link: row.get::<i64, _>("show_repo_link") != 0,
         new_revision_default_visibility: row.get("new_revision_default_visibility"),
         public_base_url: row.get("public_base_url"),
+        upcoming_hero_lead_minutes: row.get::<i64, _>("upcoming_hero_lead_minutes"),
     })
 }
 
@@ -155,6 +158,7 @@ async fn render_page(
                 show_repo_link: s.show_repo_link,
                 new_revision_default_visibility: s.new_revision_default_visibility,
                 public_base_url: s.public_base_url,
+                upcoming_hero_lead_minutes: s.upcoming_hero_lead_minutes,
                 mail_queue_pending,
                 mail_queue_dead,
                 mail_dead_letters,
@@ -201,6 +205,7 @@ pub async fn page(
         Some("pw") => "New password invalid or confirmation mismatch (min 8 chars).".into(),
         Some("tz") => "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into(),
         Some("base_url") => "Invalid public base URL. Use an absolute http(s) URL such as https://example.com (without query string).".into(),
+        Some("lead_time") => "Invalid upcoming hero lead time. Use a whole number of minutes between 0 and 1440.".into(),
         _ => String::new(),
     };
     render_page(&state, h, s, a, csrf, error, message).await
@@ -227,6 +232,7 @@ pub struct FormData {
     pub show_repo_link: Option<String>,
     pub new_revision_default_visibility: Option<String>,
     pub public_base_url: Option<String>,
+    pub upcoming_hero_lead_minutes: Option<String>,
 }
 
 pub async fn save(
@@ -265,9 +271,17 @@ pub async fn save(
             None => return Redirect::to("/author/settings?err=base_url").into_response(),
         }
     };
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11, public_base_url=?12 WHERE id=1")
+    let upcoming_hero_lead_minutes: Option<i64> =
+        match form.upcoming_hero_lead_minutes.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(n) if (0..=1440).contains(&n) => Some(n),
+                _ => return Redirect::to("/author/settings?err=lead_time").into_response(),
+            },
+        };
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11, public_base_url=?12, upcoming_hero_lead_minutes=COALESCE(?13, upcoming_hero_lead_minutes) WHERE id=1")
         .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default).bind(&public_base_url)
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default).bind(&public_base_url).bind(upcoming_hero_lead_minutes)
         .execute(&state.db).await;
     // update author
     let username = form.username.trim();

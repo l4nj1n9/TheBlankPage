@@ -589,14 +589,15 @@ pub fn compute_author_stats(
         if p.status == "completed" {
             if let (Some(kind), Some(target)) = (p.target_kind.as_deref(), p.target_value) {
                 if target > 0 {
-                    let achieved = match kind {
-                        "words" => p.final_text.as_deref().map(count_words).unwrap_or(0) as i64,
-                        "characters" => p
+                    // Target achievement shares TargetKind::count_achieved with public pages
+                    // and the live editor ("words" or "characters (no spaces)").
+                    let achieved = match crate::performance::TargetKind::parse(kind) {
+                        Some(k) => p
                             .final_text
                             .as_deref()
-                            .map(|t| t.chars().count() as i64)
+                            .map(|t| k.count_achieved(t))
                             .unwrap_or(0),
-                        _ => -1,
+                        None => -1,
                     };
                     if achieved >= 0 {
                         targets_total += 1;
@@ -1202,6 +1203,33 @@ mod tests {
         assert_eq!(s.targets_total, 2);
         assert_eq!(s.targets_met, 1);
         assert_eq!(s.targets_pct, 50);
+
+        // Characters target = "no spaces": whitespace must NOT count toward reaching it.
+        let mut char_input = StatsInput::default();
+        char_input.performances.push(mk_perf(
+            "c1",
+            "completed",
+            Some("2026-12-28T10:00:00Z"),
+            Some("2026-12-28T11:00:00Z"),
+            Some("characters"),
+            Some(8),
+            Some("ab cd\n ef gh"), // 11 chars total, 8 non-whitespace characters
+        ));
+        char_input.performances.push(mk_perf(
+            "c2",
+            "completed",
+            Some("2026-12-28T10:00:00Z"),
+            Some("2026-12-28T11:00:00Z"),
+            Some("characters"),
+            Some(9),
+            Some("ab cd\n ef gh"), // would pass only if spaces were counted (11 >= 9, but 8 < 9)
+        ));
+        let cs = compute_author_stats(&char_input, now, "YYYY-MM-DD HH:mm", &crate::tz::Tz::utc());
+        assert_eq!(cs.targets_total, 2);
+        assert_eq!(
+            cs.targets_met, 1,
+            "only the 8 non-space char target is met (8>=8; 8<9 even though 11 total chars)"
+        );
 
         assert_eq!(
             s.typed_chars_total, 11,

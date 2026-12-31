@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+<section class="hero">
+  <p class="eyebrow">Author · Performance settings</p>
+  <h1>Edit performance</h1>
+  <p class="muted">Status: <strong>{{ status }}</strong> · Dates and times in {{ timezone_name }}.</p>
+</section>
+
+{% if saved %}
+<section class="form-card"><p role="status"><strong>Performance saved.</strong></p></section>
+{% endif %}
+
+{% if error != "" %}
+<section class="form-card"><p role="alert" style="color:#b91c1c;">{{ error }}</p></section>
+{% endif %}
+
+<section class="form-card">
+  {% if edit_block_reason != "" %}
+  <h2>Editing closed</h2>
+  <p role="note">{{ edit_block_reason }}</p>
+  <p class="muted">A future performance can be edited until its planned date/time has passed. Once that time has passed, it can no longer be edited; you can start it, open its live session, or move it to the trash.</p>
+  <div style="display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.75rem;">
+    {% if status == "scheduled" || status == "draft" %}
+    <form method="post" action="/author/performances/{{ performance_id }}/start" style="display:inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit" class="btn-primary">Start now</button>
+    </form>
+    {% endif %}
+    <a class="btn-secondary" href="/author/performances/{{ performance_id }}">Open live session</a>
+    <a class="btn-secondary" href="/author/performances/upcoming">Back to upcoming performances</a>
+  </div>
+  {% if status == "scheduled" || status == "draft" %}
+  <form method="post" action="/author/performances/{{ performance_id }}/trash" style="margin-top:1rem" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Move to trash</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <form method="post" action="/author/performances/{{ performance_id }}/edit" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field">
+      <label for="title">Title <span class="req">*</span></label>
+      <input id="title" type="text" name="title" value="{{ title }}" required maxlength="500" />
+    </div>
+    <div class="field">
+      <label for="description">Description</label>
+      <textarea id="description" name="description" rows="4">{{ description }}</textarea>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="planned_start_local">Planned date and time ({{ timezone_name }})</label>
+        <input id="planned_start_local" type="datetime-local" name="planned_start_local" value="{{ planned_start_local }}" />
+        <p class="help">Leave empty to keep this performance as an unscheduled draft. Setting a date/time schedules it.</p>
+      </div>
+      <div class="field">
+        <label for="planned_duration_minutes">Expected duration (minutes)</label>
+        <input id="planned_duration_minutes" type="number" min="1" name="planned_duration_minutes" value="{{ planned_duration_minutes }}" placeholder="60" />
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="target_kind">Target length unit</label>
+        <select id="target_kind" name="target_kind">
+          <option value="" {% if target_kind == "" %}selected{% endif %}>None</option>
+          <option value="words" {% if target_kind == "words" %}selected{% endif %}>Words</option>
+          <option value="characters" {% if target_kind == "characters" %}selected{% endif %}>Characters (no spaces)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="target_value">Target length value</label>
+        <input id="target_value" type="number" min="1" name="target_value" value="{{ target_value }}" placeholder="e.g. 1000" />
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="visibility">Published state</label>
+      <select id="visibility" name="visibility">
+        <option value="private" {% if visibility != "public" %}selected{% endif %}>Draft / private (not on public site, feeds or calendar)</option>
+        <option value="public" {% if visibility == "public" %}selected{% endif %}>Published (public when scheduled, live or completed)</option>
+      </select>
+      <p class="help">A draft is never visible on the public site, public feeds, or public calendar.</p>
+    </div>
+
+    <div class="field">
+      <span class="label">Timing &amp; audience options</span>
+      <label class="check"><input type="checkbox" name="start_at_time" value="true" data-start-at-time-checkbox {% if start_at_time %}checked{% endif %} /> <span>Start at time (server starts session automatically at planned time; requires planned date/time)</span></label>
+      <label class="check"><input type="checkbox" name="end_at_scheduled_time" value="true" {% if end_at_scheduled_time %}checked{% endif %} /> <span>End at scheduled time (requires planned date/time and duration)</span></label>
+      <label class="check"><input type="checkbox" name="show_spectator_count" value="true" {% if show_spectator_count %}checked{% endif %} /> <span>Show spectator count to public</span></label>
+      <label class="check"><input type="checkbox" name="notify_subscribers" value="true" /> <span>Notify relevant subscribers of this change (only if saved as published/scheduled)</span></label>
+    </div>
+
+    <p class="help muted">Popup note: automatic start on the server never depends on popups. Enabling “Start at time” tests popup capability immediately when JavaScript runs, but a browser can still block a later automatic window opening; where configured, you are then notified by email and author push.</p>
+
+    <div class="form-actions" style="display:flex; gap:.5rem; flex-wrap:wrap;">
+      <button type="submit" class="btn-primary">Save changes</button>
+      <a class="btn-secondary" href="/author/performances/{{ performance_id }}">Open live session screen</a>
+      <a class="muted" href="/author/performances/upcoming">Back to upcoming performances</a>
+    </div>
+  </form>
+
+  <hr style="margin:1.5rem 0;" />
+  <h2>Cancel or remove</h2>
+  <p class="muted">Cancellation keeps the performance known to the application and optionally records an apology shown publicly.</p>
+  <form method="post" action="/author/performances/{{ performance_id }}/cancel" class="form-stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field">
+      <label for="cancel_message">Optional apology / explanation</label>
+      <textarea id="cancel_message" name="cancel_message" rows="2" maxlength="2000"></textarea>
+    </div>
+    <div style="display:flex; gap:.5rem; flex-wrap:wrap;">
+      <button type="submit" class="btn-secondary">Cancel performance</button>
+    </div>
+  </form>
+  <form method="post" action="/author/performances/{{ performance_id }}/trash" style="margin-top:.75rem;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn-secondary">Move to trash</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -46,7 +46,8 @@
     <div class="field">
       <span class="label">End condition (optional)</span>
       <label class="check"><input type="checkbox" name="end_at_scheduled_time" value="true" /> <span>End at scheduled time (requires start + duration)</span></label>
-      <label class="check"><input type="checkbox" name="start_at_time" value="true" /> <span>Start at scheduled time (default is on first connection)</span></label>
+      <label class="check"><input type="checkbox" name="start_at_time" value="true" data-start-at-time-checkbox /> <span>Start at scheduled time (server starts automatically at planned time; also tries to open live window if connected)</span></label>
+      <p class="help">Requires a planned start date/time. Browser popups are not guaranteed: enabling this option tests popup permission immediately, and session start/event recording always run on the server regardless of popups.</p>
       <div class="field-row" style="margin-top:.5rem;">
         <div class="field">
           <label for="target_kind">Target type</label>

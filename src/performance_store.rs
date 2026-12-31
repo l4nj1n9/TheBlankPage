@@ -150,6 +150,11 @@ pub async fn create_performance(
     let show_spectator_count = input.show_spectator_count.unwrap_or(true);
     let published_flag = input.published.unwrap_or(false);
     let start_at_time = input.start_at_time.unwrap_or(false);
+    if start_at_time && planned_start_at.is_none() {
+        return Err(PerformanceError::InvalidInput(
+            "start_at_time requires a planned start time".into(),
+        ));
+    }
     // Keep legacy `published` and editorial `visibility` columns in sync so that
     // unpublishing never leaves a performance public through the other column.
     let is_public =
@@ -557,6 +562,290 @@ pub async fn restore_performance(
     get_performance(pool, id)
         .await?
         .ok_or(PerformanceError::NotFound)
+}
+
+/// Fields editable on a future performance's edit page (spec v1 §9.1).
+pub struct UpdatePerformanceInput {
+    pub title: String,
+    pub description: String,
+    pub planned_start_at: Option<String>,
+    pub planned_duration_minutes: Option<i64>,
+    pub target_kind: Option<TargetKind>,
+    pub target_value: Option<i64>,
+    pub start_at_time: bool,
+    pub end_at_scheduled_time: bool,
+    pub show_spectator_count: bool,
+    pub published: bool,
+    pub visibility_public: bool,
+}
+
+/// Why a performance can no longer be edited via the edit page, or `None` if editable.
+/// Per spec v1 §9.1: only `draft`/`scheduled` performances may be edited, and only
+/// until their planned start time has passed. Drafts without a planned start remain editable.
+pub fn edit_block_reason(perf: &Performance, now: OffsetDateTime) -> Option<String> {
+    if !matches!(
+        perf.status,
+        PerformanceStatus::Draft | PerformanceStatus::Scheduled
+    ) {
+        return Some(format!(
+            "performances with status '{}' cannot be edited",
+            perf.status.as_str()
+        ));
+    }
+    if let Some(ref planned) = perf.planned_start_at {
+        match parse_time(planned) {
+            Ok(dt) => {
+                if now >= dt {
+                    return Some(
+                        "planned start time has passed; this performance can no longer be edited"
+                            .into(),
+                    );
+                }
+            }
+            Err(_) => return Some("planned start time is invalid".into()),
+        }
+    }
+    None
+}
+
+pub async fn update_scheduled_performance(
+    pool: &SqlitePool,
+    id: &str,
+    input: UpdatePerformanceInput,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if let Some(reason) = edit_block_reason(&perf, OffsetDateTime::now_utc()) {
+        return Err(PerformanceError::Conflict(reason));
+    }
+
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(PerformanceError::InvalidInput("title is required".into()));
+    }
+    let planned_start_at = input
+        .planned_start_at
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let dt = parse_time(&s)?;
+            dt.to_offset(time::UtcOffset::UTC)
+                .format(&Rfc3339)
+                .map_err(|e| PerformanceError::InvalidInput(format!("invalid datetime: {e}")))
+        })
+        .transpose()?;
+    let planned_duration_seconds = match input.planned_duration_minutes {
+        Some(m) if m > 0 => Some(m * 60),
+        Some(_) => {
+            return Err(PerformanceError::InvalidInput(
+                "planned_duration_minutes must be positive".into(),
+            ));
+        }
+        None => None,
+    };
+    let (target_kind, target_value) = match (input.target_kind, input.target_value) {
+        (Some(t), Some(v)) if v > 0 => (Some(t), Some(v)),
+        (None, None) => (None, None),
+        (Some(_), Some(_)) => {
+            return Err(PerformanceError::InvalidInput(
+                "target_value must be positive".into(),
+            ));
+        }
+        _ => {
+            return Err(PerformanceError::InvalidInput(
+                "target_kind and target_value must be set together".into(),
+            ));
+        }
+    };
+    if input.start_at_time && planned_start_at.is_none() {
+        return Err(PerformanceError::InvalidInput(
+            "start_at_time requires a planned start time".into(),
+        ));
+    }
+    if input.end_at_scheduled_time
+        && (planned_start_at.is_none() || planned_duration_seconds.is_none())
+    {
+        return Err(PerformanceError::InvalidInput(
+            "end_at_scheduled_time requires planned_start_at and duration".into(),
+        ));
+    }
+    let status = if planned_start_at.is_some() {
+        PerformanceStatus::Scheduled
+    } else {
+        PerformanceStatus::Draft
+    };
+    let is_public = input.published || input.visibility_public;
+    let visibility_str = if is_public { "public" } else { "private" };
+    let now = now_rfc3339();
+    // Guard `julianday(planned_start_at)` in SQL too so a concurrent passage of planned
+    // time between read and write cannot be overwritten silently.
+    let res = sqlx::query(
+        "UPDATE performances SET title=?1, description=?2, status=?3, planned_start_at=?4, \
+         planned_duration_seconds=?5, target_kind=?6, target_value=?7, start_at_time=?8, \
+         end_at_scheduled_time=?9, show_spectator_count=?10, updated_at=?11, published=?13, visibility=?14, \
+         auto_start_alerted_at=CASE WHEN start_at_time != ?8 OR COALESCE(planned_start_at,'') != COALESCE(?4,'') THEN NULL ELSE auto_start_alerted_at END \
+         WHERE id=?12 AND status IN ('draft','scheduled') \
+         AND (planned_start_at IS NULL OR julianday(planned_start_at) > julianday('now'))",
+    )
+    .bind(&title)
+    .bind(&input.description)
+    .bind(status.as_str())
+    .bind(&planned_start_at)
+    .bind(planned_duration_seconds)
+    .bind(target_kind.map(|t| t.as_str()))
+    .bind(target_value)
+    .bind(if input.start_at_time { 1i64 } else { 0i64 })
+    .bind(if input.end_at_scheduled_time {
+        1i64
+    } else {
+        0i64
+    })
+    .bind(if input.show_spectator_count {
+        1i64
+    } else {
+        0i64
+    })
+    .bind(&now)
+    .bind(id)
+    .bind(if is_public { 1i64 } else { 0i64 })
+    .bind(visibility_str)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(PerformanceError::Conflict(
+            "performance state or planned start time changed concurrently".into(),
+        ));
+    }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+/// Toggle the persistent `start_at_time` switch on a draft/scheduled performance (spec v1 §8.2).
+/// Enabling requires a `planned_start_at` so "at time" is well-defined.
+pub async fn set_start_at_time(
+    pool: &SqlitePool,
+    id: &str,
+    enabled: bool,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if !matches!(
+        perf.status,
+        PerformanceStatus::Draft | PerformanceStatus::Scheduled
+    ) {
+        return Err(PerformanceError::InvalidTransition {
+            from: perf.status,
+            to: PerformanceStatus::Scheduled,
+        });
+    }
+    if enabled && perf.planned_start_at.is_none() {
+        return Err(PerformanceError::InvalidInput(
+            "start_at_time requires a planned start time".into(),
+        ));
+    }
+    let now = now_rfc3339();
+    sqlx::query(
+        "UPDATE performances SET start_at_time=?1, auto_start_alerted_at=CASE WHEN ?1=1 THEN NULL ELSE auto_start_alerted_at END, updated_at=?2 WHERE id=?3",
+    )
+    .bind(if enabled { 1i64 } else { 0i64 })
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+#[derive(Debug)]
+pub struct ScheduledAutoStartFailure {
+    pub id: String,
+    pub title: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Default)]
+pub struct DueStartReport {
+    pub started: Vec<Performance>,
+    pub failed: Vec<ScheduledAutoStartFailure>,
+}
+
+/// Server-side `start_at_time` execution (spec v1 §8.2): start due scheduled performances
+/// whose planned start has arrived, independently of any browser window or popup opening.
+///
+/// - Uses `julianday(planned_start_at) <= julianday('now')` so RFC3339 strings with or
+///   without fractional seconds or non-Z offsets are compared chronologically.
+/// - Delegates to `start_performance`, so single-active constraint, linked text/work
+///   trash availability, `actual_started_at`, and `editor.start` event emission all
+///   apply exactly as for a manual start.
+/// - Races with a concurrent manual start/cancel (`InvalidTransition`) or linked text
+///   in trash are skipped quietly without aborting the batch or triggering alerts.
+pub async fn start_due_scheduled_performances(
+    pool: &SqlitePool,
+) -> Result<DueStartReport, PerformanceError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM performances \
+         WHERE status='scheduled' AND start_at_time=1 AND trashed_at IS NULL \
+           AND planned_start_at IS NOT NULL AND julianday(planned_start_at) <= julianday('now') \
+         ORDER BY julianday(planned_start_at) ASC, rowid ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut report = DueStartReport::default();
+    for id in ids {
+        match start_performance(pool, &id).await {
+            Ok(perf) => report.started.push(perf),
+            Err(PerformanceError::InvalidTransition { .. }) => {
+                // Concurrent manual start / cancellation won the race.
+            }
+            Err(PerformanceError::Conflict(reason))
+                if reason.contains("state changed concurrently") =>
+            {
+                // Lost a concurrent state transition; nothing to alert about.
+            }
+            Err(PerformanceError::Conflict(reason)) if reason.contains("in trash") => {
+                // Linked text or its parent work is in the trash: skip quietly.
+            }
+            Err(PerformanceError::InvalidInput(reason))
+                if reason.starts_with("linked text not found")
+                    || reason.starts_with("linked work not found") =>
+            {
+                // Linked editorial item missing: skip quietly.
+            }
+            Err(e) => {
+                let perf = get_performance(pool, &id).await.ok().flatten();
+                report.failed.push(ScheduledAutoStartFailure {
+                    id: id.clone(),
+                    title: perf
+                        .as_ref()
+                        .map(|p| p.title.clone())
+                        .unwrap_or_else(|| id.clone()),
+                    reason: e.to_string(),
+                });
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// Atomically claim the one-shot alert for an auto-start / automatic window-opening failure
+/// of performance `id`. Returns `true` exactly once per planned-start configuration until
+/// `start_at_time` is re-enabled or `planned_start_at` is changed, preventing alert storms
+/// across 5s ticks, server restarts and multiple open author tabs.
+pub async fn claim_auto_start_alert(pool: &SqlitePool, id: &str) -> Result<bool, PerformanceError> {
+    let now = now_rfc3339();
+    let res = sqlx::query(
+        "UPDATE performances SET auto_start_alerted_at=?1 WHERE id=?2 AND auto_start_alerted_at IS NULL",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn set_published(
@@ -1163,5 +1452,361 @@ mod tests {
             .unwrap();
         assert_eq!(surviving.text_id.as_deref(), Some(other_text.id.as_str()));
         assert_eq!(surviving.status, PerformanceStatus::Draft);
+    }
+
+    fn perf_input(
+        title: &str,
+        planned_start_at: Option<String>,
+        start_at_time: bool,
+        scheduled: bool,
+    ) -> CreatePerformanceInput {
+        CreatePerformanceInput {
+            title: title.into(),
+            description: None,
+            planned_start_at,
+            planned_duration_minutes: None,
+            target_kind: None,
+            target_value: None,
+            published: Some(true),
+            visibility: Some(crate::editorial::Visibility::Public),
+            start_at_time: Some(start_at_time),
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: Some(scheduled),
+            text_id: None,
+        }
+    }
+
+    fn iso_offset(secs: i64) -> String {
+        (OffsetDateTime::now_utc() + Duration::seconds(secs))
+            .format(&Rfc3339)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn start_at_time_requires_planned_time_at_creation() {
+        let pool = test_pool().await;
+        let err = create_performance(&pool, perf_input("no-time", None, true, true))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PerformanceError::InvalidInput(_)));
+    }
+
+    #[tokio::test]
+    async fn start_due_scheduled_performances_starts_only_due_flagged_and_handles_conflicts() {
+        let pool = test_pool().await;
+        let due_flagged = create_performance(
+            &pool,
+            perf_input("due-flagged", Some(iso_offset(-120)), true, true),
+        )
+        .await
+        .unwrap();
+        let future_flagged = create_performance(
+            &pool,
+            perf_input("future", Some(iso_offset(3600)), true, true),
+        )
+        .await
+        .unwrap();
+        let due_unflagged = create_performance(
+            &pool,
+            perf_input("unflagged", Some(iso_offset(-120)), false, true),
+        )
+        .await
+        .unwrap();
+        // Draft with past planned_start_at and flag is not a scheduled performance.
+        let draft_due = create_performance(
+            &pool,
+            perf_input("draft", Some(iso_offset(-120)), true, false),
+        )
+        .await
+        .unwrap();
+
+        let report = start_due_scheduled_performances(&pool).await.unwrap();
+        assert_eq!(report.started.len(), 1);
+        assert_eq!(report.started[0].id, due_flagged.id);
+        assert!(report.failed.is_empty());
+
+        let started = get_performance(&pool, &due_flagged.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(started.status, PerformanceStatus::Active);
+        assert!(started.actual_started_at.is_some());
+        let evs = crate::events::store::read_events(&pool, &started.log_id)
+            .await
+            .unwrap();
+        assert!(
+            evs.iter()
+                .any(|e| e.kind == crate::events::EventKind::EditorStart),
+            "auto-start emits editor.start marker"
+        );
+
+        assert_eq!(
+            get_performance(&pool, &future_flagged.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Scheduled
+        );
+        assert_eq!(
+            get_performance(&pool, &due_unflagged.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Scheduled
+        );
+        assert_eq!(
+            get_performance(&pool, &draft_due.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Draft
+        );
+
+        // Second due performance cannot start while due_flagged is active:
+        // reported as failed (author alert path), and alert claim is once-only.
+        let due_2 = create_performance(
+            &pool,
+            perf_input("due-2", Some(iso_offset(-30)), true, true),
+        )
+        .await
+        .unwrap();
+        let report2 = start_due_scheduled_performances(&pool).await.unwrap();
+        assert!(report2.started.is_empty());
+        assert_eq!(report2.failed.len(), 1);
+        assert_eq!(report2.failed[0].id, due_2.id);
+        assert_eq!(
+            get_performance(&pool, &due_2.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            PerformanceStatus::Scheduled
+        );
+        assert!(claim_auto_start_alert(&pool, &due_2.id).await.unwrap());
+        assert!(!claim_auto_start_alert(&pool, &due_2.id).await.unwrap());
+
+        // Once due_flagged ends, the overdue start_at_time performance starts on next tick
+        // and failed alerting for a still-failing future retry would remain deduplicated.
+        end_performance(&pool, &due_flagged.id).await.unwrap();
+        let report3 = start_due_scheduled_performances(&pool).await.unwrap();
+        assert_eq!(report3.started.len(), 1);
+        assert_eq!(report3.started[0].id, due_2.id);
+        assert!(report3.failed.is_empty());
+        end_performance(&pool, &due_2.id).await.unwrap();
+
+        // Trashed performances (or performances on trashed texts) are never auto-started.
+        let (_w, t) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "trashed-text",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let mut on_t = perf_input("on-trashed-text", Some(iso_offset(-10)), true, true);
+        on_t.text_id = Some(t.id.clone());
+        let p_t = create_performance(&pool, on_t).await.unwrap();
+        crate::editorial_store::trash_text(&pool, &t.id)
+            .await
+            .unwrap();
+        let report4 = start_due_scheduled_performances(&pool).await.unwrap();
+        assert!(report4.started.iter().all(|p| p.id != p_t.id));
+        assert!(report4.failed.iter().all(|f| f.id != p_t.id));
+    }
+
+    #[tokio::test]
+    async fn update_scheduled_performance_and_edit_block_reason_rules() {
+        let pool = test_pool().await;
+        let future = create_performance(
+            &pool,
+            perf_input("before", Some(iso_offset(3600)), false, true),
+        )
+        .await
+        .unwrap();
+        assert!(edit_block_reason(&future, OffsetDateTime::now_utc()).is_none());
+
+        let new_start = iso_offset(7200);
+        let updated = update_scheduled_performance(
+            &pool,
+            &future.id,
+            UpdatePerformanceInput {
+                title: "  After edit  ".into(),
+                description: "new desc".into(),
+                planned_start_at: Some(new_start.clone()),
+                planned_duration_minutes: Some(45),
+                target_kind: Some(TargetKind::Characters),
+                target_value: Some(500),
+                start_at_time: true,
+                end_at_scheduled_time: true,
+                show_spectator_count: false,
+                published: true,
+                visibility_public: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.title, "After edit");
+        assert_eq!(updated.description, "new desc");
+        assert_eq!(updated.status, PerformanceStatus::Scheduled);
+        assert_eq!(updated.planned_duration_seconds, Some(45 * 60));
+        assert_eq!(updated.target_kind, Some(TargetKind::Characters));
+        assert_eq!(updated.target_value, Some(500));
+        assert!(updated.start_at_time);
+        assert!(updated.end_at_scheduled_time);
+        assert!(!updated.show_spectator_count);
+        assert!(updated.published);
+        assert_eq!(updated.visibility, "public");
+
+        // Clearing planned_start_at turns it back into a draft.
+        let drafted = update_scheduled_performance(
+            &pool,
+            &future.id,
+            UpdatePerformanceInput {
+                title: "Draft again".into(),
+                description: String::new(),
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                start_at_time: false,
+                end_at_scheduled_time: false,
+                show_spectator_count: true,
+                published: false,
+                visibility_public: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(drafted.status, PerformanceStatus::Draft);
+        assert_eq!(drafted.planned_start_at, None);
+        assert!(!drafted.published);
+        assert_eq!(drafted.visibility, "private");
+
+        // Validation errors leave data untouched.
+        for bad in [
+            UpdatePerformanceInput {
+                title: "   ".into(),
+                description: String::new(),
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                start_at_time: false,
+                end_at_scheduled_time: false,
+                show_spectator_count: true,
+                published: false,
+                visibility_public: false,
+            },
+            UpdatePerformanceInput {
+                title: "valid".into(),
+                description: String::new(),
+                planned_start_at: Some(iso_offset(600)),
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                start_at_time: false,
+                end_at_scheduled_time: true, // requires duration + start
+                show_spectator_count: true,
+                published: false,
+                visibility_public: false,
+            },
+            UpdatePerformanceInput {
+                title: "valid".into(),
+                description: String::new(),
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                start_at_time: true, // requires planned start
+                end_at_scheduled_time: false,
+                show_spectator_count: true,
+                published: false,
+                visibility_public: false,
+            },
+        ] {
+            assert!(
+                update_scheduled_performance(&pool, &future.id, bad)
+                    .await
+                    .is_err()
+            );
+        }
+
+        // Once planned start time has passed, editing is blocked even if status is still scheduled.
+        let past = create_performance(
+            &pool,
+            perf_input("past", Some(iso_offset(-60)), false, true),
+        )
+        .await
+        .unwrap();
+        assert!(edit_block_reason(&past, OffsetDateTime::now_utc()).is_some());
+        let err = update_scheduled_performance(
+            &pool,
+            &past.id,
+            UpdatePerformanceInput {
+                title: "too late".into(),
+                description: String::new(),
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                start_at_time: false,
+                end_at_scheduled_time: false,
+                show_spectator_count: true,
+                published: false,
+                visibility_public: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, PerformanceError::Conflict(_)));
+        assert_eq!(
+            get_performance(&pool, &past.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .title,
+            "past"
+        );
+
+        // Active/completed/cancelled performances are never editable via the edit page.
+        start_performance(&pool, &future.id).await.unwrap();
+        assert!(
+            edit_block_reason(
+                &get_performance(&pool, &future.id).await.unwrap().unwrap(),
+                OffsetDateTime::now_utc()
+            )
+            .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn set_start_at_time_rules_and_alert_reset() {
+        let pool = test_pool().await;
+        let draft = create_performance(&pool, perf_input("draft", None, false, false))
+            .await
+            .unwrap();
+        assert!(
+            set_start_at_time(&pool, &draft.id, true).await.is_err(),
+            "cannot enable start_at_time without planned start"
+        );
+
+        let sched = create_performance(
+            &pool,
+            perf_input("sched", Some(iso_offset(120)), true, true),
+        )
+        .await
+        .unwrap();
+        assert!(claim_auto_start_alert(&pool, &sched.id).await.unwrap());
+        // Re-enabling start_at_time clears previous alert dedup marker.
+        let toggled = set_start_at_time(&pool, &sched.id, true).await.unwrap();
+        assert!(toggled.start_at_time);
+        assert!(claim_auto_start_alert(&pool, &sched.id).await.unwrap());
+        let off = set_start_at_time(&pool, &sched.id, false).await.unwrap();
+        assert!(!off.start_at_time);
     }
 }

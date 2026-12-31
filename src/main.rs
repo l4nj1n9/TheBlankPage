@@ -46,6 +46,7 @@ async fn main() {
 
     let tick_pool = pool.clone();
     let tick_hub = state.hub.clone();
+    let tick_config = config.clone();
     let grace = config.unbounded_disconnect_grace_seconds;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -67,6 +68,37 @@ async fn main() {
                 }
                 Ok(_) => {}
                 Err(err) => tracing::error!(%err, "mail queue tick failed"),
+            }
+
+            // Spec v1 §8.2: server-side `start_at_time` auto-start runs independently of
+            // any browser popup or open window; failures alert only the author.
+            match the_blank_page::performance_store::start_due_scheduled_performances(&tick_pool)
+                .await
+            {
+                Ok(report) => {
+                    for perf in report.started {
+                        tracing::info!(performance_id = %perf.id, "auto-started scheduled performance (start_at_time)");
+                        the_blank_page::routes::performances::notify_live_start_background(
+                            &tick_pool,
+                            &tick_config,
+                            &perf,
+                        )
+                        .await;
+                    }
+                    for failure in report.failed {
+                        tracing::warn!(performance_id = %failure.id, reason = %failure.reason, "scheduled auto-start failed");
+                        the_blank_page::routes::performances::notify_author_auto_start_failure(
+                            &tick_pool,
+                            &tick_config,
+                            &failure.id,
+                            &failure.title,
+                            &failure.reason,
+                            false,
+                        )
+                        .await;
+                    }
+                }
+                Err(err) => tracing::error!(%err, "scheduled auto-start tick failed"),
             }
 
             match the_blank_page::performance_store::complete_expired_performances(&tick_pool).await

@@ -110,6 +110,41 @@ pub async fn resolve_public_base_url(
     format!("{scheme}://{host}")
 }
 
+/// Background (non-request) variant of `resolve_public_base_url`: uses `PUBLIC_BASE_URL` /
+/// `config.public_base_url` -> `site_settings.public_base_url` -> configured bind address,
+/// without trusting or needing HTTP request headers.
+pub async fn resolve_public_base_url_background(pool: &SqlitePool, config: &Config) -> String {
+    if let Some(env_url) = &config.public_base_url {
+        if let Some(norm) = normalize_base_url(env_url) {
+            return norm;
+        }
+    }
+    let setting: Option<String> =
+        sqlx::query_scalar("SELECT public_base_url FROM site_settings WHERE id=1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    if let Some(s) = setting {
+        if let Some(norm) = normalize_base_url(&s) {
+            return norm;
+        }
+    }
+    let scheme = if config.cookie_secure {
+        "https"
+    } else {
+        "http"
+    };
+    let host = if config.host.is_empty() || config.host == "0.0.0.0" || config.host == "::" {
+        "localhost".to_string()
+    } else if config.host.contains(':') && !config.host.starts_with('[') {
+        format!("[{}]", config.host)
+    } else {
+        config.host.clone()
+    };
+    format!("{scheme}://{host}:{}", config.port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

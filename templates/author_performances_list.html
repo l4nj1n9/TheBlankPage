@@ -27,10 +27,11 @@
         <td style="padding:.4rem;">{{ p.title }}</td>
         <td style="padding:.4rem;">{{ p.date }}</td>
         <td style="padding:.4rem;">{{ p.time }}</td>
-        <td style="padding:.4rem;">{{ p.status }}</td>
+        <td style="padding:.4rem;">{{ p.status }}{% if p.start_at_time && (p.status == "scheduled" || p.status == "draft") %}<br /><span class="muted" style="font-size:.85em;">Start at time: on</span>{% endif %}</td>
         <td style="padding:.4rem; display:flex; gap:.4rem; flex-wrap:wrap;">
           <a class="btn-secondary" href="/performances/{{ p.id }}">View</a>
-          <a class="btn-primary" href="/author/performances/{{ p.id }}">Edit</a>
+          <a class="btn-secondary" href="/author/performances/{{ p.id }}">Live screen</a>
+          <a class="btn-primary" href="/author/performances/{{ p.id }}/edit">Edit</a>
           {% if p.status == "scheduled" || p.status == "draft" %}
           <form method="post" action="/author/performances/{{ p.id }}/start" style="display:inline" class="start-form" data-planned-start="{{ p.planned_start_at }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

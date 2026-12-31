@@ -268,6 +268,19 @@ pub fn router(config: &Config, state: AppState) -> Router {
             get(performances::author_performance_page),
         )
         .route(
+            "/author/performances/{id}/edit",
+            get(performances::edit_performance_page).post(performances::update_performance),
+        )
+        .route(
+            "/author/performances/{id}/start-at-time",
+            post(performances::set_start_at_time),
+        )
+        .route(
+            "/author/performances/{id}/auto-open-failed",
+            post(performances::report_auto_open_failed),
+        )
+        .route("/author/upcoming-hero", get(performances::upcoming_hero))
+        .route(
             "/author/performances/{id}/start",
             post(performances::start_performance),
         )
@@ -5435,5 +5448,809 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    async fn make_author_session(state: &AppState) -> (String, String) {
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        (token, "csrf-test-token".to_string())
+    }
+
+    fn form_request(
+        method: &str,
+        uri: &str,
+        body: &str,
+        author_token: Option<&str>,
+        csrf_cookie: Option<&str>,
+    ) -> Request<Body> {
+        let mut cookies = Vec::new();
+        if let Some(t) = author_token {
+            cookies.push(format!("tbp_author={t}"));
+        }
+        if let Some(c) = csrf_cookie {
+            cookies.push(format!("tbp_csrf={c}"));
+        }
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/x-www-form-urlencoded");
+        if !cookies.is_empty() {
+            b = b.header("cookie", cookies.join("; "));
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn start_at_time_toggle_and_auto_open_failed_report_routes() {
+        let state = test_state().await;
+        let (token, csrf) = make_author_session(&state).await;
+
+        let planned = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let p = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Auto Show".into(),
+                description: None,
+                planned_start_at: Some(planned),
+                planned_duration_minutes: Some(30),
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: Some(crate::editorial::Visibility::Public),
+                start_at_time: Some(false),
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(true),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let draft = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Draft no time".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(false),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = test_router(state.clone());
+        let toggle_url = format!("/author/performances/{}/start-at-time", p.id);
+
+        // Unauthenticated -> 303 /login.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &toggle_url,
+                &format!("csrf_token={csrf}&enabled=true"),
+                None,
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers().get("location").unwrap(), "/login");
+
+        // Wrong CSRF -> 403.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &toggle_url,
+                "csrf_token=bad&enabled=true",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Valid enable -> 303 to redirect_to; DB updated.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &toggle_url,
+                &format!("csrf_token={csrf}&enabled=true&redirect_to=/author"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers().get("location").unwrap(), "/author");
+        assert!(
+            crate::performance_store::get_performance(&state.db, &p.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .start_at_time
+        );
+
+        // External redirect_to is rejected (falls back to safe local edit URL).
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &toggle_url,
+                &format!("csrf_token={csrf}&enabled=true&redirect_to=https://evil.example/x"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            format!("/author/performances/{}/edit", p.id)
+        );
+
+        // Omitting `enabled` (unchecked checkbox) disables start_at_time.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &toggle_url,
+                &format!("csrf_token={csrf}"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(
+            !crate::performance_store::get_performance(&state.db, &p.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .start_at_time
+        );
+
+        // Enabling without a planned start time on a draft -> 400.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &format!("/author/performances/{}/start-at-time", draft.id),
+                &format!("csrf_token={csrf}&enabled=true"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Auto-open failure endpoint: re-enable start_at_time first.
+        sqlx::query("UPDATE performances SET start_at_time=1 WHERE id=?1")
+            .bind(&p.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let fail_url = format!("/author/performances/{}/auto-open-failed", p.id);
+
+        // Unauthenticated -> 303; bad CSRF -> 403.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &fail_url,
+                &format!("csrf_token={csrf}"),
+                None,
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &fail_url,
+                "csrf_token=nope",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // SMTP not configured -> alert claimed in DB, but NO email enqueued ("where configured").
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &fail_url,
+                &format!("csrf_token={csrf}"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let alerted: Option<String> =
+            sqlx::query_scalar("SELECT auto_start_alerted_at FROM performances WHERE id=?1")
+                .bind(&p.id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert!(alerted.is_some());
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_queue")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            queued, 0,
+            "no author email enqueued when SMTP is unconfigured"
+        );
+
+        // Configure SMTP and reset dedup -> first failure email enqueued to author, never again twice.
+        enable_dummy_smtp(&state.db).await;
+        sqlx::query("UPDATE performances SET auto_start_alerted_at=NULL WHERE id=?1")
+            .bind(&p.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            let res = app
+                .clone()
+                .oneshot(form_request(
+                    "POST",
+                    &fail_url,
+                    &format!("csrf_token={csrf}"),
+                    Some(&token),
+                    Some(&csrf),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let to_email: String =
+            sqlx::query_scalar("SELECT to_email FROM mail_queue ORDER BY created_at LIMIT 1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(to_email, "a@b.c", "alert goes to author, not spectators");
+        let total_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_queue")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            total_rows, 1,
+            "failure email deduplicated across repeated reports"
+        );
+    }
+
+    #[tokio::test]
+    async fn upcoming_hero_lead_window_and_settings_lead_time() {
+        let state = test_state().await;
+        let (token, csrf) = make_author_session(&state).await;
+        let app = test_router(state.clone());
+
+        // Unauth -> 303 /login.
+        let res = app
+            .clone()
+            .oneshot(form_request("GET", "/author/upcoming-hero", "", None, None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+        // Empty fragment when no upcoming performance.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                "/author/upcoming-hero",
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("data-upcoming-hero-fragment"));
+        assert!(!body.contains("<aside"));
+
+        let mk = |title: &str, secs: i64| crate::performance::CreatePerformanceInput {
+            title: title.into(),
+            description: None,
+            planned_start_at: Some(
+                (time::OffsetDateTime::now_utc() + time::Duration::seconds(secs))
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap(),
+            ),
+            planned_duration_minutes: Some(60),
+            target_kind: None,
+            target_value: None,
+            published: Some(true),
+            visibility: Some(crate::editorial::Visibility::Public),
+            start_at_time: None,
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: Some(true),
+            text_id: None,
+        };
+
+        let far = crate::performance_store::create_performance(
+            &state.db,
+            mk("Far future show", 3 * 3600),
+        )
+        .await
+        .unwrap();
+        let near = crate::performance_store::create_performance(&state.db, mk("Near show", 600))
+            .await
+            .unwrap();
+
+        // Within default 15 min lead: near show appears, far show does not.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                "/author/upcoming-hero",
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("Near show"));
+        assert!(!body.contains("Far future show"));
+        assert!(body.contains("Start at time"));
+        assert!(body.contains("name=\"cancel_message\""));
+
+        // Reduce lead time to 5 min via settings form -> near show (10 min away) drops out.
+        let settings_base = format!(
+            "csrf_token={csrf}&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&time_format=iso&timezone=UTC&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls&show_repo_link=true"
+        );
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                "/author/settings",
+                &format!("{settings_base}&upcoming_hero_lead_minutes=5"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(
+            res.headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("saved=1")
+        );
+        let stored_lead: i64 =
+            sqlx::query_scalar("SELECT upcoming_hero_lead_minutes FROM site_settings WHERE id=1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored_lead, 5);
+
+        // Omitting lead field in settings preserves stored value (backwards compatibility).
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                "/author/settings",
+                &settings_base,
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let stored_lead: i64 =
+            sqlx::query_scalar("SELECT upcoming_hero_lead_minutes FROM site_settings WHERE id=1")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored_lead, 5);
+
+        // Invalid lead time redirects with error.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                "/author/settings",
+                &format!("{settings_base}&upcoming_hero_lead_minutes=-4"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            "/author/settings?err=lead_time"
+        );
+
+        // Restore lead to 15 and verify overdue scheduled performance stays visible with prominent start.
+        sqlx::query("UPDATE site_settings SET upcoming_hero_lead_minutes=15 WHERE id=1")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let overdue =
+            crate::performance_store::create_performance(&state.db, mk("Overdue show", -120))
+                .await
+                .unwrap();
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                "/author/upcoming-hero",
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("Overdue show"));
+        assert!(!body.contains("Near show") && !body.contains("Far future show"));
+        assert!(body.contains("Planned start time has arrived"));
+
+        // Cancelled or active performance is not shown as next scheduled hero.
+        crate::performance_store::cancel_performance(&state.db, &overdue.id, Some("sorry".into()))
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                "/author/upcoming-hero",
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("Near show"));
+        assert!(!body.contains("Overdue show"));
+        let _ = far;
+        let _ = near;
+    }
+
+    #[tokio::test]
+    async fn performance_edit_page_and_update_enforce_rules_and_visibility() {
+        let state = test_state().await;
+        let (token, csrf) = make_author_session(&state).await;
+        sqlx::query("UPDATE site_settings SET timezone='UTC' WHERE id=1")
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let p = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Edit Me".into(),
+                description: Some("old".into()),
+                planned_start_at: Some("2099-01-02T10:00:00Z".into()),
+                planned_duration_minutes: Some(60),
+                target_kind: Some(crate::performance::TargetKind::Words),
+                target_value: Some(500),
+                published: Some(false),
+                visibility: Some(crate::editorial::Visibility::Private),
+                start_at_time: Some(false),
+                end_at_scheduled_time: None,
+                show_spectator_count: Some(true),
+                scheduled: Some(true),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let edit_url = format!("/author/performances/{}/edit", p.id);
+        let app = test_router(state.clone());
+
+        // Auth + CSRF required.
+        let res = app
+            .clone()
+            .oneshot(form_request("GET", &edit_url, "", None, None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                &edit_url,
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("value=\"Edit Me\""));
+        assert!(body.contains("data-start-at-time-checkbox"));
+
+        let valid_body = format!(
+            "csrf_token={csrf}&title=Updated+Show&description=New+desc&planned_start_local=2099-03-04T19%3A30&planned_duration_minutes=45&target_kind=characters&target_value=1200&visibility=public&start_at_time=true&end_at_scheduled_time=true&show_spectator_count=true"
+        );
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &edit_url,
+                "csrf_token=bad&title=x",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &edit_url,
+                &valid_body,
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            format!("/author/performances/{}/edit?saved=1", p.id)
+        );
+        let updated = crate::performance_store::get_performance(&state.db, &p.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.title, "Updated Show");
+        assert_eq!(
+            updated.planned_start_at.as_deref(),
+            Some("2099-03-04T19:30:00Z")
+        );
+        assert_eq!(updated.planned_duration_seconds, Some(45 * 60));
+        assert_eq!(
+            updated.target_kind,
+            Some(crate::performance::TargetKind::Characters)
+        );
+        assert_eq!(updated.target_value, Some(1200));
+        assert!(updated.start_at_time);
+        assert!(updated.end_at_scheduled_time);
+        assert!(updated.published);
+        assert_eq!(updated.visibility, "public");
+
+        // Public performance page renders consistent target label "characters (no spaces)".
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                &format!("/performances/{}", p.id),
+                "",
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("1200 characters (no spaces)"));
+
+        // Author live page renders target progress element and data-target-type="characters"
+        // (handled by web/src/author.js updateTarget).
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                &format!("/author/performances/{}", p.id),
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("data-target-type=\"characters\""));
+
+        // Unpublish + clear planned time -> Draft (not public on /performances public API).
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &edit_url,
+                &format!(
+                    "csrf_token={csrf}&title=Draft+Again&planned_start_local=&visibility=private"
+                ),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let updated = crate::performance_store::get_performance(&state.db, &p.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, crate::performance::PerformanceStatus::Draft);
+        assert!(!updated.published);
+        assert_eq!(updated.visibility, "private");
+
+        // Past planned start time cannot be edited (spec v1 §9.1) -> 400 and unchanged.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &edit_url,
+                &format!(
+                    "csrf_token={csrf}&title=Too+Late&planned_start_local=2000-01-01T10%3A00&visibility=private"
+                ),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        // Now past planned_start_local is set -> immediately past -> subsequent edit blocked.
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "POST",
+                &edit_url,
+                &format!("csrf_token={csrf}&title=Even+Later&visibility=public"),
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            crate::performance_store::get_performance(&state.db, &p.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .title,
+            "Too Late"
+        );
+        let res = app
+            .clone()
+            .oneshot(form_request(
+                "GET",
+                &edit_url,
+                "",
+                Some(&token),
+                Some(&csrf),
+            ))
+            .await
+            .unwrap();
+        let body = String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("Editing closed"));
+
+        // Push subscribe: audience="author" only honored for authenticated author.
+        let csrf_json = |endpoint: &str, audience: Option<&str>| {
+            let mut v = valid_push_json(endpoint);
+            if let Some(a) = audience {
+                v["audience"] = serde_json::json!(a);
+            }
+            v.to_string()
+        };
+        // Unauthenticated with audience=author -> stored as reader (is_author=0).
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/push/subscribe")
+            .header("content-type", "application/json")
+            .header("cookie", format!("tbp_csrf={csrf}"))
+            .header("x-csrf-token", &csrf)
+            .body(Body::from(csrf_json(
+                "https://push.example/reader-pretend-author",
+                Some("author"),
+            )))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let flag: i64 = sqlx::query_scalar(
+            "SELECT is_author FROM push_subscriptions WHERE endpoint='https://push.example/reader-pretend-author'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            flag, 0,
+            "unauthenticated caller cannot claim author push audience"
+        );
+
+        // Authenticated author with audience=author -> is_author=1.
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/push/subscribe")
+            .header("content-type", "application/json")
+            .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+            .header("x-csrf-token", &csrf)
+            .body(Body::from(csrf_json(
+                "https://push.example/author-browser",
+                Some("author"),
+            )))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let flag: i64 = sqlx::query_scalar(
+            "SELECT is_author FROM push_subscriptions WHERE endpoint='https://push.example/author-browser'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(flag, 1);
     }
 }

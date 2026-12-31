@@ -25,6 +25,7 @@
     </div>
 
     <h2>Display</h2>
+    <div class="field"><label for="upcoming_hero_lead_minutes">Upcoming performance hero lead time (minutes)</label><input id="upcoming_hero_lead_minutes" name="upcoming_hero_lead_minutes" type="number" min="0" max="1440" value="{{ upcoming_hero_lead_minutes }}" /><p class="help">The next scheduled performance appears as a hero on author pages this many minutes before its planned start (default 15). Overdue unstarted scheduled performances stay visible until started or cancelled.</p></div>
     <div class="field"><label for="time_format">Date/time format</label><input id="time_format" name="time_format" type="text" value="{{ time_format }}" required /></div>
     <div class="field"><label for="timezone">Timezone (IANA, e.g. Europe/Paris)</label><input id="timezone" name="timezone" type="text" value="{{ timezone }}" required /><p class="help">Applied to all displayed dates/times, statistics day buckets, and planned-start inputs. Must exist in the server's IANA database.</p></div>
     <div class="field">

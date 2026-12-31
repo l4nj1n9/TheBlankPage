@@ -173,7 +173,7 @@ async function main() {
     let current = 0;
     if (targetType === 'words') current = wordCount(state.markdown);
     else if (targetType === 'chars') current = utf16Len(state.markdown);
-    else if (targetType === 'chars_no_spaces') current = (state.markdown.replace(/\s/g, '')).length;
+    else if (targetType === 'chars_no_spaces' || targetType === 'characters') current = Array.from(state.markdown.replace(/\s/g, '')).length;
     const pct = Math.min(100, Math.floor((current / targetValue) * 100));
     targetEl.textContent = `Target: ${current}/${targetValue} (${pct}%)`;
   }
@@ -189,7 +189,9 @@ async function main() {
   }
   function updateCounts() {
     if (wordsEl) wordsEl.textContent = String(wordCount(state.markdown));
-    if (charsEl) charsEl.textContent = String(utf16Len(state.markdown));
+    // Display counter uses Unicode code points (chars().count() on the server), while
+    // event-log diff offsets above intentionally remain UTF-16 code units per spec v1.
+    if (charsEl) charsEl.textContent = String(Array.from(state.markdown).length);
     updateTarget();
     updateTimer();
   }

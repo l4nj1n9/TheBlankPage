@@ -170,6 +170,26 @@ fn vapid_contact_claim(pool_smtp_from: Option<String>) -> String {
 }
 
 pub async fn send_push_to_all(pool: &SqlitePool, title: &str, body: &str) -> Result<usize, String> {
+    send_push_filtered(pool, title, body, false).await
+}
+
+/// Send Web Push only to subscriptions the authenticated author explicitly registered
+/// for author alerts (`is_author = 1`). Public readers (`is_author = 0`) never receive
+/// internal author alerts such as auto-start or popup-blocking failures (spec v1 §8.2).
+pub async fn send_push_to_author(
+    pool: &SqlitePool,
+    title: &str,
+    body: &str,
+) -> Result<usize, String> {
+    send_push_filtered(pool, title, body, true).await
+}
+
+async fn send_push_filtered(
+    pool: &SqlitePool,
+    title: &str,
+    body: &str,
+    only_author: bool,
+) -> Result<usize, String> {
     let vapid = load_vapid(pool).await?;
     if vapid.public.trim().is_empty() || vapid.private.trim().is_empty() {
         return Ok(0);
@@ -182,8 +202,10 @@ pub async fn send_push_to_all(pool: &SqlitePool, title: &str, body: &str) -> Res
             .flatten(),
     );
     let rows = sqlx::query(
-        "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE unsubscribed_at IS NULL",
+        "SELECT endpoint, p256dh, auth FROM push_subscriptions \
+         WHERE unsubscribed_at IS NULL AND (?1 = 0 OR is_author = 1)",
     )
+    .bind(if only_author { 1i64 } else { 0i64 })
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -252,6 +274,19 @@ pub fn spawn_notify_push(pool: SqlitePool, title: String, body: String) {
                 }
             }
             Err(e) => tracing::error!(%e, "push notification failed"),
+        }
+    });
+}
+
+pub fn spawn_notify_author_push(pool: SqlitePool, title: String, body: String) {
+    tokio::spawn(async move {
+        match send_push_to_author(&pool, &title, &body).await {
+            Ok(n) => {
+                if n > 0 {
+                    tracing::info!(sent = n, "author push notifications sent");
+                }
+            }
+            Err(e) => tracing::error!(%e, "author push notification failed"),
         }
     });
 }
