@@ -2013,6 +2013,18 @@ async fn purge_trashed_performance_ids(
             .bind(&id)
             .execute(&mut **tx)
             .await?;
+        sqlx::query("DELETE FROM performance_samples WHERE performance_id=?1")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM spectator_visits WHERE performance_id=?1")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM performance_metrics_totals WHERE performance_id=?1")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
         sqlx::query("DELETE FROM performances WHERE id=?1 AND status='trashed'")
             .bind(&id)
             .execute(&mut **tx)

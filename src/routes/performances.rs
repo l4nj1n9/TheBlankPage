@@ -1237,6 +1237,95 @@ pub(crate) async fn is_author_request(state: &AppState, headers: &HeaderMap) -> 
 }
 
 /// Viewer may read the event log / snapshots / replay page / spectator WS (v1 §9.4).
+/// `GET /api/performances/{id}/metrics` (v1 §8.3, §9.4, §18).
+/// Returns time-series samples and aggregate visitor counters. Spectator count
+/// fields are omitted for non-authors when `show_spectator_count` is false.
+/// Non-authors on completed performances need final text or replay visibility.
+pub async fn performance_metrics(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let perf = match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    if !can_view_api_performance(&state, &perf, &headers).await {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let is_author = is_author_request(&state, &headers).await;
+    if !is_author
+        && perf.status == crate::performance::PerformanceStatus::Completed
+        && !(can_view_replay_request(&state, &perf, &headers).await
+            || can_view_text_request(&state, &perf, &headers).await)
+    {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+
+    let summary = match crate::perf_metrics::load_metrics(&state.db, &perf.id).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let include_spectators = is_author || perf.show_spectator_count;
+
+    #[derive(serde::Serialize)]
+    struct SampleOut {
+        t_ms: i64,
+        sampled_at: String,
+        word_count: i64,
+        character_count: i64,
+        character_count_without_whitespace: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        concurrent_spectators: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unique_spectators: Option<i64>,
+    }
+    #[derive(serde::Serialize)]
+    struct TotalsOut {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        peak_concurrent: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unique_live: Option<i64>,
+        readers: i64,
+        replay_viewers: i64,
+    }
+    #[derive(serde::Serialize)]
+    struct MetricsOut {
+        performance_id: String,
+        status: String,
+        sec_definition: &'static str,
+        samples: Vec<SampleOut>,
+        totals: TotalsOut,
+    }
+
+    let body = MetricsOut {
+        performance_id: perf.id.clone(),
+        status: perf.status.as_str().to_string(),
+        sec_definition: "SEC counts rendered text excluding Markdown delimiters; characters are Unicode code points including line breaks; character_count includes whitespace and character_count_without_whitespace excludes all Unicode whitespace.",
+        samples: summary
+            .samples
+            .into_iter()
+            .map(|s| SampleOut {
+                t_ms: s.t_ms,
+                sampled_at: s.sampled_at,
+                word_count: s.word_count,
+                character_count: s.character_count,
+                character_count_without_whitespace: s.character_count_without_whitespace,
+                concurrent_spectators: include_spectators.then_some(s.concurrent_spectators),
+                unique_spectators: include_spectators.then_some(s.unique_spectators),
+            })
+            .collect(),
+        totals: TotalsOut {
+            peak_concurrent: include_spectators.then_some(summary.peak_concurrent),
+            unique_live: include_spectators.then_some(summary.unique_live),
+            readers: summary.readers,
+            replay_viewers: summary.replay_viewers,
+        },
+    };
+    axum::Json(body).into_response()
+}
+
 pub(crate) async fn can_view_replay_request(
     state: &AppState,
     perf: &crate::performance::Performance,
@@ -1819,7 +1908,34 @@ pub async fn performance_page(
                     h.insert(axum::http::header::SET_COOKIE, val);
                 }
             }
-            (h, Html(html)).into_response()
+            let mut resp = (h, Html(html)).into_response();
+            if !is_author {
+                let visit_kind = if is_active {
+                    Some(crate::perf_metrics::KIND_LIVE)
+                } else if is_completed && perf.final_text_published {
+                    Some(crate::perf_metrics::KIND_FINAL_TEXT)
+                } else {
+                    None
+                };
+                let token = crate::perf_metrics::ensure_visitor_cookie(
+                    &mut resp,
+                    &headers,
+                    state.config.cookie_secure,
+                );
+                if let Some(kind) = visit_kind {
+                    if let Err(err) = crate::perf_metrics::record_visit(
+                        &state.db,
+                        &tpl.performance_id,
+                        &token,
+                        kind,
+                    )
+                    .await
+                    {
+                        tracing::debug!(%err, "visitor touch failed");
+                    }
+                }
+            }
+            resp
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "template error").into_response(),
     }
@@ -1892,7 +2008,32 @@ pub async fn performance_text_page(
         status,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
-    Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()
+    let mut resp = Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response();
+    if !is_author_request(&state, &headers).await {
+        let visit_kind = match perf.status {
+            crate::performance::PerformanceStatus::Active => Some(crate::perf_metrics::KIND_LIVE),
+            crate::performance::PerformanceStatus::Completed => {
+                Some(crate::perf_metrics::KIND_FINAL_TEXT)
+            }
+            _ => None,
+        };
+        if visit_kind.is_some() {
+            let token = crate::perf_metrics::ensure_visitor_cookie(
+                &mut resp,
+                &headers,
+                state.config.cookie_secure,
+            );
+            if let Some(kind) = visit_kind {
+                if let Err(err) =
+                    crate::perf_metrics::record_visit(&state.db, &tpl.performance_id, &token, kind)
+                        .await
+                {
+                    tracing::debug!(%err, "visitor text touch failed");
+                }
+            }
+        }
+    }
+    resp
 }
 
 pub struct AuthorPerfListItem {

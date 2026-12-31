@@ -498,6 +498,17 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
             "performance state changed concurrently".into(),
         ));
     }
+    if let Err(err) = crate::perf_metrics::record_final_sample(
+        pool,
+        id,
+        &final_text,
+        perf.actual_started_at.as_deref(),
+        &now,
+    )
+    .await
+    {
+        tracing::warn!(%err, performance_id = %id, "failed to record final performance sample");
+    }
     get_performance(pool, id)
         .await?
         .ok_or(PerformanceError::NotFound)
@@ -597,6 +608,18 @@ pub async fn purge_performance(pool: &SqlitePool, id: &str) -> Result<(), Perfor
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM subscriptions WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM performance_samples WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM spectator_visits WHERE performance_id=?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM performance_metrics_totals WHERE performance_id=?1")
         .bind(id)
         .execute(&mut *tx)
         .await?;

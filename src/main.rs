@@ -68,6 +68,14 @@ async fn main() {
                     Ok(_) => {}
                     Err(err) => tracing::error!(%err, "trash retention purge failed"),
                 }
+                // 12-month retention on pseudonymous visitor visit rows (v1 §18).
+                match the_blank_page::perf_metrics::purge_expired_visits(&tick_pool).await {
+                    Ok(n) if n > 0 => {
+                        tracing::info!(count = n, "purged expired visitor visit records");
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::error!(%err, "visitor visit retention purge failed"),
+                }
             }
             if let Err(err) =
                 the_blank_page::rate_limit::prune(&tick_pool, std::time::Duration::from_secs(3600))
@@ -143,6 +151,24 @@ async fn main() {
                     }
                 }
                 Err(err) => tracing::error!(%err, "performance expiry tick failed"),
+            }
+        }
+    });
+
+    // v1 §8.3: ~1s live performance sampling (words, SEC chars, concurrent/unique
+    // spectators) while at least one performance is active. Skips idle ticks.
+    let sample_pool = pool.clone();
+    let sample_hub = state.hub.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            if let Err(err) =
+                the_blank_page::perf_metrics::sample_active_performances(&sample_pool, &sample_hub)
+                    .await
+            {
+                tracing::debug!(%err, "performance sample tick failed");
             }
         }
     });

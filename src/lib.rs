@@ -12,6 +12,7 @@ pub mod editorial_store;
 pub mod events;
 pub mod live;
 pub mod mail;
+pub mod perf_metrics;
 pub mod performance;
 pub mod performance_store;
 pub mod push;

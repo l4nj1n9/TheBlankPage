@@ -119,6 +119,7 @@ async fn session_rotation(
 pub fn router(config: &Config, state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::home))
+        .route("/privacy", get(pages::privacy_page))
         .route("/health", get(health::health))
         .route("/feed.xml", get(feeds::rss))
         .route("/calendar.ics", get(feeds::ics))
@@ -321,6 +322,10 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(performances::purge_performance),
         )
         .route("/api/performances/{id}", get(performances::performance_api))
+        .route(
+            "/api/performances/{id}/metrics",
+            get(performances::performance_metrics),
+        )
         .route(
             "/api/performances/{id}/status",
             get(performances::performance_status_api),
@@ -4711,6 +4716,15 @@ mod tests {
         .execute(&state.db)
         .await
         .unwrap();
+        crate::perf_metrics::record_final_sample(
+            &state.db,
+            &p.id,
+            final_text,
+            Some(&started),
+            ended_iso,
+        )
+        .await
+        .unwrap();
         crate::performance_store::get_performance(&state.db, &p.id)
             .await
             .unwrap()
@@ -5114,6 +5128,393 @@ mod tests {
             dash.contains(&format!("id=\"stat-total\">{non_trashed}</p>")),
             "dashboard total should be {non_trashed}"
         );
+    }
+
+    fn set_cookie_token(res: &axum::response::Response, name: &str) -> Option<String> {
+        for v in res.headers().get_all(axum::http::header::SET_COOKIE).iter() {
+            if let Ok(s) = v.to_str() {
+                if let Some((_, val)) = s.split(';').next().and_then(|p| p.trim().split_once('=')) {
+                    let k = s
+                        .split(';')
+                        .next()
+                        .unwrap()
+                        .split('=')
+                        .next()
+                        .unwrap()
+                        .trim();
+                    if k == name {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn get_with_cookie(
+        state: &AppState,
+        uri: &str,
+        cookie: Option<String>,
+    ) -> axum::response::Response {
+        let mut b = Request::builder().uri(uri);
+        if let Some(c) = cookie {
+            b = b.header("cookie", c);
+        }
+        test_router(state.clone())
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn performance_metrics_api_and_visitor_cookie_privacy_and_gating() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let author_token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let author_ck = format!("tbp_author={author_token}");
+
+        let final_text = "Hello **world**\nnext line";
+        let perf = mk_home_completed(
+            &state,
+            "MetricsPast",
+            true,
+            final_text,
+            "2027-01-05T12:00:00Z",
+        )
+        .await;
+
+        // 1. Anonymous page view sets BOTH tbp_csrf and tbp_visitor (append, not overwrite).
+        let res = get_with_cookie(&state, &format!("/performances/{}", perf.id), None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            set_cookie_token(&res, "tbp_csrf").is_some(),
+            "CSRF cookie must not be clobbered by visitor cookie"
+        );
+        let vt = set_cookie_token(&res, "tbp_visitor").expect("visitor cookie set");
+        let raw_set: Vec<String> = res
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect();
+        let vc_str = raw_set
+            .iter()
+            .find(|s| s.starts_with("tbp_visitor="))
+            .unwrap()
+            .clone();
+        assert!(vc_str.contains("HttpOnly") && vc_str.contains("SameSite=Lax"));
+        assert!(vc_str.contains("Max-Age=31536000"));
+
+        // Repeat views with the same cookie token do not re-issue cookie or inflate counts.
+        for _ in 0..2 {
+            let r = get_with_cookie(
+                &state,
+                &format!("/performances/{}", perf.id),
+                Some(format!("tbp_visitor={vt}")),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert!(set_cookie_token(&r, "tbp_visitor").is_none());
+            let rt = get_with_cookie(
+                &state,
+                &format!("/performances/{}/text", perf.id),
+                Some(format!("tbp_visitor={vt}")),
+            )
+            .await;
+            assert_eq!(rt.status(), StatusCode::OK);
+        }
+        for _ in 0..2 {
+            let rr = get_with_cookie(
+                &state,
+                &format!("/replay?log_id={}", perf.log_id),
+                Some(format!("tbp_visitor={vt}")),
+            )
+            .await;
+            assert_eq!(rr.status(), StatusCode::OK);
+        }
+
+        // DB stores only per-performance hash, never raw token; exact dedup per kind.
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT visitor_token_hash, visit_kind FROM spectator_visits")
+                .fetch_all(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows.len(),
+            2,
+            "one final_text visit + one replay visit: {rows:?}"
+        );
+        let expected_hash = crate::perf_metrics::hash_visitor_token(&perf.id, &vt);
+        assert!(rows.iter().all(|(h, _)| h != &vt && h.len() == 64));
+        assert!(
+            rows.iter()
+                .any(|(h, k)| h == &expected_hash && k == "final_text")
+        );
+        assert!(
+            rows.iter()
+                .any(|(h, k)| h == &expected_hash && k == "replay")
+        );
+
+        // Author visits never pollute public unique counts.
+        let avt = crate::perf_metrics::generate_visitor_token();
+        let r = get_with_cookie(
+            &state,
+            &format!("/performances/{}", perf.id),
+            Some(format!("{author_ck}; tbp_visitor={avt}")),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = get_with_cookie(
+            &state,
+            &format!("/replay?log_id={}", perf.log_id),
+            Some(format!("{author_ck}; tbp_visitor={avt}")),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // Anonymous /metrics reflects SEC counts and aggregates.
+        let res = get_with_cookie(
+            &state,
+            &format!("/api/performances/{}/metrics", perf.id),
+            None,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert_eq!(v["totals"]["readers"], 1);
+        assert_eq!(v["totals"]["replay_viewers"], 1);
+        assert_eq!(v["totals"]["unique_live"], 0);
+        assert!(v["totals"]["peak_concurrent"].is_i64());
+        let samples = v["samples"].as_array().unwrap();
+        assert!(!samples.is_empty());
+        let last = samples.last().unwrap();
+        let c = crate::markdown::counts(final_text);
+        assert_eq!(last["word_count"], c.words as i64);
+        assert_eq!(last["character_count"], c.sec_with_spaces as i64);
+        assert_eq!(
+            last["character_count_without_whitespace"],
+            c.sec_without_spaces as i64
+        );
+        assert_ne!(
+            last["character_count"],
+            last["character_count_without_whitespace"]
+        );
+        assert!(last["concurrent_spectators"].is_i64());
+
+        // show_spectator_count=false hides spectator series/totals for non-author only.
+        sqlx::query("UPDATE performances SET show_spectator_count=0 WHERE id=?1")
+            .bind(&perf.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let res = get_with_cookie(
+            &state,
+            &format!("/api/performances/{}/metrics", perf.id),
+            None,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert!(v["totals"].get("peak_concurrent").is_none());
+        assert!(v["totals"].get("unique_live").is_none());
+        assert!(v["samples"][0].get("concurrent_spectators").is_none());
+        assert!(v["samples"][0].get("unique_spectators").is_none());
+        assert_eq!(
+            v["totals"]["readers"], 1,
+            "non-spectator reader counts still present"
+        );
+
+        let res = get_with_cookie(
+            &state,
+            &format!("/api/performances/{}/metrics", perf.id),
+            Some(author_ck.clone()),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert!(v["totals"]["peak_concurrent"].is_i64());
+        assert!(v["samples"][0]["concurrent_spectators"].is_i64());
+
+        sqlx::query("UPDATE performances SET show_spectator_count=1 WHERE id=?1")
+            .bind(&perf.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        // §9.4: completed metrics require text or replay visibility for non-authors.
+        crate::performance_store::set_final_text_published(&state.db, &perf.id, false)
+            .await
+            .unwrap();
+        crate::performance_store::set_replay_public(&state.db, &perf.id, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                Some(author_ck.clone())
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        // Replay alone re-opens metrics; then unpublishing master switch closes them again.
+        crate::performance_store::set_replay_public(&state.db, &perf.id, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        crate::performance_store::set_published(&state.db, &perf.id, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        crate::performance_store::set_published(&state.db, &perf.id, true)
+            .await
+            .unwrap();
+
+        // Trash hides metrics even from author cookie; restore brings author access back.
+        crate::performance_store::trash_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                Some(author_ck.clone())
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        crate::performance_store::restore_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_with_cookie(
+                &state,
+                &format!("/api/performances/{}/metrics", perf.id),
+                Some(author_ck)
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        // Privacy policy page and footer link (v1 §18 documentation requirement).
+        let res = get_with_cookie(&state, "/privacy", None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("id=\"privacy-policy\""));
+        assert!(html.contains("tbp_visitor"));
+        assert!(html.contains("SHA-256"));
+        assert!(html.to_lowercase().contains("legal basis"));
+        assert!(html.to_lowercase().contains("consent"));
+        let home = body_text(get_with_cookie(&state, "/", None).await).await;
+        assert!(home.contains("href=\"/privacy\""));
+    }
+
+    #[tokio::test]
+    async fn ws_live_visitors_and_sampler_track_concurrent_and_unique_spectators() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let author_token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        let p = mk_home_perf(&state, "LiveSampleWs", false, true, None).await;
+        crate::performance_store::start_performance(&state.db, &p.id)
+            .await
+            .unwrap();
+
+        // Live HTTP page visitor A -> unique_live = 1.
+        let res = get_with_cookie(&state, &format!("/performances/{}", p.id), None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let va = set_cookie_token(&res, "tbp_visitor").unwrap();
+
+        let port = ws_harness::spawn_server(state.clone()).await;
+        // Visitor B joins via spectator WS with own tbp_visitor cookie.
+        let vb = crate::perf_metrics::generate_visitor_token();
+        let bcookie = format!("tbp_visitor={vb}");
+        let mut b = ws_harness::WsClient::connect(port, &p.log_id, Some(&bcookie)).await;
+        b.send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = b.recv_json_timeout().await;
+        assert_ne!(msg["type"], "error", "B spectator join refused: {msg}");
+        assert_eq!(state.hub.spectator_count(&p.log_id).await, 1);
+
+        // Author watches live as spectator too: concurrent socket count rises, unique visitor count does not.
+        let acookie = format!("tbp_author={author_token}");
+        let mut aw = ws_harness::WsClient::connect(port, &p.log_id, Some(&acookie)).await;
+        aw.send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = aw.recv_json_timeout().await;
+        assert_ne!(msg["type"], "error");
+        assert_eq!(state.hub.spectator_count(&p.log_id).await, 2);
+
+        let sampled = crate::perf_metrics::sample_active_performances(&state.db, &state.hub)
+            .await
+            .unwrap();
+        assert_eq!(sampled, 1);
+        let m = crate::perf_metrics::load_metrics(&state.db, &p.id)
+            .await
+            .unwrap();
+        let last = m.samples.last().unwrap();
+        assert_eq!(last.concurrent_spectators, 2);
+        assert_eq!(
+            last.unique_spectators, 2,
+            "author socket not counted as unique public visitor"
+        );
+        assert_eq!(m.unique_live, 2);
+        assert_eq!(m.peak_concurrent, 2);
+
+        // A's cookie token and B's token produce distinct hashes on this performance.
+        assert_ne!(
+            crate::perf_metrics::hash_visitor_token(&p.id, &va),
+            crate::perf_metrics::hash_visitor_token(&p.id, &vb)
+        );
+
+        aw.close().await;
+        b.close().await;
     }
 
     #[tokio::test]

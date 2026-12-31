@@ -502,6 +502,7 @@ pub async fn replay(
     // Server-side enforcement (v1 §5.4, §9.4, active spec §6): a replay deep link
     // stays valid only while the replay remains publicly available. Unknown log
     // ids and private/unpublished replays return 404 to anonymous viewers.
+    let mut visit_target: Option<(String, crate::performance::PerformanceStatus)> = None;
     if let Some(log_id) = q.log_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let perf = performance_store::get_performance_by_log_id(&state.db, log_id)
             .await
@@ -518,8 +519,63 @@ pub async fn replay(
         if !allowed {
             return StatusCode::NOT_FOUND.into_response();
         }
+        visit_target = Some((perf.id.clone(), perf.status));
     }
     let template = ReplayTemplate;
+    match template.render() {
+        Ok(html) => {
+            let mut resp = Html(html).into_response();
+            if let Some((perf_id, status)) = visit_target {
+                if !super::performances::is_author_request(&state, &headers).await {
+                    let kind = match status {
+                        crate::performance::PerformanceStatus::Active => {
+                            Some(crate::perf_metrics::KIND_LIVE)
+                        }
+                        crate::performance::PerformanceStatus::Completed => {
+                            Some(crate::perf_metrics::KIND_REPLAY)
+                        }
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        let token = crate::perf_metrics::ensure_visitor_cookie(
+                            &mut resp,
+                            &headers,
+                            state.config.cookie_secure,
+                        );
+                        if let Err(err) =
+                            crate::perf_metrics::record_visit(&state.db, &perf_id, &token, kind)
+                                .await
+                        {
+                            tracing::debug!(%err, "replay visit record failed");
+                        }
+                    }
+                }
+            }
+            resp
+        }
+        Err(err) => {
+            tracing::error!(%err, "template render error");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "privacy.html")]
+struct PrivacyTemplate {
+    title: &'static str,
+    content_html: String,
+    show_repo_link: bool,
+}
+
+/// Public privacy policy and cookie/legal-basis disclosure (v1 §18).
+pub async fn privacy_page(State(state): State<AppState>) -> Response {
+    let content_html = crate::markdown::render_html(include_str!("../../docs/PRIVACY.md"));
+    let template = PrivacyTemplate {
+        title: "Privacy policy",
+        content_html,
+        show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
+    };
     match template.render() {
         Ok(html) => Html(html).into_response(),
         Err(err) => {

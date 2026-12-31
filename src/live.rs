@@ -121,6 +121,12 @@ impl LiveHub {
         }
         0
     }
+
+    /// Currently connected live spectators on a log channel (0 when none).
+    pub async fn spectator_count(&self, log_id: &str) -> usize {
+        let channels = self.channels.lock().await;
+        channels.get(log_id).map(|c| c.spectators).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,12 +206,26 @@ pub async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if !origin_allowed(&headers) {
         return (axum::http::StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
     let token = crate::auth::cookie_value(&headers);
-    ws.on_upgrade(move |socket| handle_socket(socket, state, query.log_id, token))
+    let existing_visitor = crate::perf_metrics::visitor_token_from_headers(&headers);
+    let visitor_token = existing_visitor
+        .clone()
+        .unwrap_or_else(crate::perf_metrics::generate_visitor_token);
+    let cookie_value =
+        crate::perf_metrics::visitor_cookie(&visitor_token, state.config.cookie_secure);
+    let mut resp: axum::response::Response = ws
+        .on_upgrade(move |socket| handle_socket(socket, state, query.log_id, token, visitor_token));
+    if existing_visitor.is_none() {
+        if let Ok(val) = axum::http::HeaderValue::from_str(&cookie_value) {
+            resp.headers_mut()
+                .append(axum::http::header::SET_COOKIE, val);
+        }
+    }
+    resp
 }
 
 async fn handle_socket(
@@ -213,6 +233,7 @@ async fn handle_socket(
     state: AppState,
     log_id: String,
     auth_token: Option<String>,
+    visitor_token: String,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
@@ -238,23 +259,59 @@ async fn handle_socket(
 
     match role.as_str() {
         "spectator" => {
-            let authorized =
-                match crate::performance_store::get_performance_by_log_id(&state.db, &log_id).await
-                {
-                    Ok(Some(perf)) => crate::performance_store::can_view_performance_replay(
-                        &state.db,
-                        &perf,
-                        auth_token.as_deref(),
-                    )
-                    .await
-                    .unwrap_or(false),
-                    // Unknown logs are not publicly joinable.
-                    Ok(None) => false,
-                    Err(_) => false,
-                };
+            let perf = crate::performance_store::get_performance_by_log_id(&state.db, &log_id)
+                .await
+                .ok()
+                .flatten();
+            let authorized = match perf.as_ref() {
+                Some(perf) => crate::performance_store::can_view_performance_replay(
+                    &state.db,
+                    perf,
+                    auth_token.as_deref(),
+                )
+                .await
+                .unwrap_or(false),
+                // Unknown logs are not publicly joinable.
+                None => false,
+            };
             if !authorized {
                 let _ = send_json(&mut ws_tx, &plain_error("unauthorized")).await;
                 return;
+            }
+            // Anonymous unique-spectator accounting (best-effort, never blocks watching).
+            // Author sessions are not counted as public spectators/readers.
+            if let Some(p) = perf.as_ref() {
+                let is_author = match auth_token.as_deref() {
+                    Some(t) => crate::auth::user_from_token(&state.db, t)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some(),
+                    None => false,
+                };
+                let kind = match p.status {
+                    crate::performance::PerformanceStatus::Active => {
+                        Some(crate::perf_metrics::KIND_LIVE)
+                    }
+                    crate::performance::PerformanceStatus::Completed => {
+                        Some(crate::perf_metrics::KIND_REPLAY)
+                    }
+                    _ => None,
+                };
+                if !is_author {
+                    if let Some(kind) = kind {
+                        if let Err(err) = crate::perf_metrics::record_visit(
+                            &state.db,
+                            &p.id,
+                            &visitor_token,
+                            kind,
+                        )
+                        .await
+                        {
+                            tracing::debug!(%err, "spectator visit record failed");
+                        }
+                    }
+                }
             }
             run_spectator(ws_tx, ws_rx, state, log_id, last_seq).await
         }
@@ -706,7 +763,7 @@ async fn append_and_broadcast(
 }
 
 /// Reconstruct current document state from latest snapshot plus subsequent events.
-async fn load_document_state(
+pub(crate) async fn load_document_state(
     pool: &SqlitePool,
     log_id: &str,
 ) -> Result<crate::events::state::DocumentState, String> {
