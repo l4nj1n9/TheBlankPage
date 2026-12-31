@@ -1,58 +1,111 @@
 {% extends "base.html" %}
 
 {% block content %}
-{% if next_title != "" %}
-<section class="hero">
+{% if has_future_cancelled %}
+<div class="notice warning cancellation-warning" id="cancellation-warning" role="alert">
+  <strong>Cancellation notice:</strong> one or more upcoming performances have been cancelled. Please check the <a href="#upcoming-agenda">upcoming calendar</a> below before making plans.
+</div>
+{% endif %}
+
+{% if let Some(h) = hero %}
+<section class="hero" id="primary-hero" data-hero-kind="{{ h.kind }}">
+  {% if h.kind == "live" %}
+  <p class="eyebrow">Live now</p>
+  <h1>{{ h.title }}</h1>
+  <p class="lede">Writing is in progress{% if h.when != "" %} since <time datetime="{{ h.when_iso }}">{{ h.when }}</time>{% endif %}.</p>
+  <p>
+    <a class="btn-primary" href="/replay?log_id={{ h.log_id }}">Join live</a>
+    <a href="/performances/{{ h.id }}">Performance page</a>
+  </p>
+  {% else if h.kind == "upcoming" %}
   <p class="eyebrow">Next performance</p>
-  <h1>{{ next_title }}</h1>
-  <p class="lede">{% if next_when != "" %}Starts: <time datetime="{{ next_when_iso }}">{{ next_when }}</time>{% else %}Scheduled{% endif %}</p>
-  <p><a class="btn-primary" href="/performances/{{ next_id }}">View performance</a></p>
+  <h1>{{ h.title }}</h1>
+  <p class="lede">{{ h.when_label }}: {% if h.when != "" %}<time datetime="{{ h.when_iso }}">{{ h.when }}</time>{% else %}to be announced{% endif %}</p>
+  {% if h.duration != "" %}<p class="muted">Expected duration: {{ h.duration }}</p>{% endif %}
+  <p><a class="btn-primary" href="/performances/{{ h.id }}">View performance</a></p>
+  {% else %}
+  <p class="eyebrow">Latest past performance</p>
+  <h1>{{ h.title }}</h1>
+  <p class="lede">{{ h.when_label }}{% if h.when != "" %}: <time datetime="{{ h.when_iso }}">{{ h.when }}</time>{% endif %}</p>
+  <p class="muted">
+    {% if h.duration != "" %}{{ h.duration }} · {% endif %}{{ h.word_count }} words · {{ h.char_count }} characters (SEC, {{ h.char_count_no_ws }} without spaces)
+  </p>
+  <p>
+    <a class="btn-primary" href="/performances/{{ h.id }}">View past performance</a>
+    {% if h.can_replay %}<a href="/replay?log_id={{ h.log_id }}">Replay</a>{% endif %}
+  </p>
+  {% endif %}
 </section>
 {% endif %}
-<section class="hero">
+
+<section class="brand-intro" id="site-intro">
   <p class="eyebrow">Literary writing as a live performance</p>
-  <h1>The Blank Page</h1>
+  <h2>The Blank Page</h2>
   <p class="lede">
     Watch an author write in real time, follow the act of creation as it unfolds,
     and revisit completed sessions through faithful replays.
   </p>
 </section>
 
-<section class="status-grid" aria-label="Performance status">
-  <article class="status-card">
-    <h2>Live now</h2>
-    {% if live_id != "" %}
-    <p><a href="/performances/{{ live_id }}">{{ live_title }}</a></p>
-    <p class="muted"><a href="/replay?log_id={{ live_log_id }}">Join live</a></p>
-    {% else %}
-    <p class="muted">No live performance at the moment.</p>
-    {% endif %}
-  </article>
-  <article class="status-card">
-    <h2>Next performance</h2>
-    {% if next_title != "" %}
-    <p>{{ next_title }}</p>
-    <p class="muted">{% if next_when != "" %}<time datetime="{{ next_when_iso }}">{{ next_when }}</time>{% else %}Scheduled{% endif %}</p>
-    {% else %}
-    <p class="muted">No performance scheduled yet.</p>
-    {% endif %}
-  </article>
-  <article class="status-card">
-    <h2>Recent performances</h2>
-    {% if recent.is_empty() %}
-    <p class="muted">Completed performances will appear here.</p>
-    {% else %}
-    <ul>
-      {% for s in recent %}
-      <li><a href="/performances/{{ s.id }}">{{ s.title }}</a> <span class="muted">{% if s.when != "" %}<time datetime="{{ s.when_iso }}">{{ s.when }}</time>{% endif %}</span></li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    <p><a href="/performances">View all performances</a> · <a href="/feed.xml">RSS</a> · <a href="/calendar.ics">Calendar (ICS)</a></p>
-  </article>
+<section id="past-performances" aria-label="Recent past performances" class="form-card">
+  <h2>Past performances{% if total_past > 0 %} ({{ total_past }}){% endif %}</h2>
+  {% if recent.is_empty() %}
+  <p class="muted">No public past performances yet.</p>
+  {% else %}
+  <ul class="past-list">
+    {% for s in recent %}
+    <li class="past-item">
+      <a href="/performances/{{ s.id }}">{{ s.title }}</a>
+      <span class="muted">
+        {% if s.when != "" %}— <time datetime="{{ s.when_iso }}">{{ s.when }}</time>{% endif %}
+        {% if s.duration != "" %} · {{ s.duration }}{% endif %}
+        · {{ s.word_count }} words · {{ s.char_count }} characters (SEC{% if s.char_count_no_ws != s.char_count %}, {{ s.char_count_no_ws }} without spaces{% endif %})
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if total_pages > 1 %}
+  <nav class="pagination" aria-label="Past performances pages" style="display:flex;gap:1rem;align-items:center;margin-top:.75rem;">
+    {% if has_prev_page %}<a class="btn-secondary" href="/?page={{ prev_page }}" rel="prev">Newer</a>{% endif %}
+    <span>Page {{ page }} of {{ total_pages }}</span>
+    {% if has_next_page %}<a class="btn-secondary" href="/?page={{ next_page }}" rel="next">Older</a>{% endif %}
+  </nav>
+  {% endif %}
+  <p class="muted"><small>SEC counts: rendered text without Markdown syntax; Western words; characters are Unicode code points including line breaks.</small></p>
+  {% endif %}
+  <p><a href="/performances">All performances</a></p>
 </section>
 
-<section class="status-card" aria-label="Subscribe" data-csrf-token="{{ csrf_token }}">
+<section id="upcoming-agenda" aria-label="Upcoming performances calendar" class="form-card" style="margin-top:1.5rem;">
+  <h2>Upcoming performances</h2>
+  <p class="muted">Calendar times shown in {{ site_tz_label }}.</p>
+  {% if agenda.is_empty() %}
+  <p class="muted">No upcoming performances scheduled.</p>
+  {% else %}
+  {% for m in agenda %}
+  <div class="agenda-month">
+    <h3>{{ m.label }}</h3>
+    {% for d in m.days %}
+    <div class="agenda-day">
+      <h4>{{ d.date_label }}</h4>
+      <ul>
+        {% for item in d.items %}
+        <li class="agenda-item{% if item.is_cancelled %} cancelled{% endif %}">
+          <time datetime="{{ item.when_iso }}">{{ item.time_label }}</time> —
+          <a href="/performances/{{ item.id }}">{{ item.title }}</a>
+          {% if item.is_cancelled %}<strong class="badge-cancelled">(cancelled)</strong>{% else if item.is_late %}<span class="muted">(awaiting start)</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  {% endif %}
+  <p>Follow the programme: <a href="/feed.xml">RSS feed</a> · <a href="/calendar.ics">Calendar feed (ICS)</a></p>
+</section>
+
+<section class="status-card" aria-label="Subscribe" data-csrf-token="{{ csrf_token }}" style="margin-top:1.5rem;">
   <h2>Get notified</h2>
   <p class="muted">Subscribe by email for updates (confirmation email required).</p>
   {% if subscribed %}

@@ -4648,6 +4648,474 @@ mod tests {
             &republished
         ));
     }
+    async fn mk_home_perf(
+        state: &AppState,
+        title: &str,
+        scheduled: bool,
+        public: bool,
+        planned: Option<String>,
+    ) -> crate::performance::Performance {
+        crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: title.into(),
+                description: None,
+                planned_start_at: planned,
+                planned_duration_minutes: Some(30),
+                target_kind: None,
+                target_value: None,
+                published: Some(public),
+                visibility: Some(if public {
+                    crate::editorial::Visibility::Public
+                } else {
+                    crate::editorial::Visibility::Private
+                }),
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(scheduled),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn mk_home_completed(
+        state: &AppState,
+        title: &str,
+        public: bool,
+        final_text: &str,
+        ended_iso: &str,
+    ) -> crate::performance::Performance {
+        let p = mk_home_perf(state, title, false, public, None).await;
+        crate::performance_store::start_performance(&state.db, &p.id)
+            .await
+            .unwrap();
+        crate::performance_store::end_performance(&state.db, &p.id)
+            .await
+            .unwrap();
+        let ended =
+            time::OffsetDateTime::parse(ended_iso, &time::format_description::well_known::Rfc3339)
+                .unwrap();
+        let started = (ended - time::Duration::minutes(10))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        sqlx::query(
+            "UPDATE performances SET final_text=?1, actual_started_at=?2, actual_ended_at=?3 WHERE id=?4",
+        )
+        .bind(final_text)
+        .bind(&started)
+        .bind(ended_iso)
+        .bind(&p.id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        crate::performance_store::get_performance(&state.db, &p.id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn get_home_html(state: &AppState, uri: &str) -> String {
+        let res = test_router(state.clone())
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+        body_text(res).await
+    }
+
+    fn hero_block(html: &str) -> &str {
+        let start = html
+            .find("<section class=\"hero\" id=\"primary-hero\"")
+            .unwrap();
+        let rest = &html[start..];
+        let end = rest.find("</section>").unwrap() + "</section>".len();
+        &rest[..end]
+    }
+
+    #[tokio::test]
+    async fn homepage_hero_priority_live_upcoming_past_none() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+
+        // No performance -> no primary hero, brand intro still shown.
+        let html = get_home_html(&state, "/").await;
+        assert!(!html.contains("id=\"primary-hero\""));
+        assert!(html.contains("id=\"site-intro\""));
+
+        // Most recent public past hero (only past exists).
+        mk_home_completed(
+            &state,
+            "PastOnlyHero",
+            true,
+            "Hello **world** and friends.",
+            "2027-01-01T12:00:00Z",
+        )
+        .await;
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"past\""));
+        assert!(hero_block(&html).contains("PastOnlyHero"));
+        assert_eq!(html.matches("id=\"primary-hero\"").count(), 1);
+        let c = crate::markdown::counts("Hello **world** and friends.");
+        assert!(hero_block(&html).contains(&format!("{} words", c.words)));
+
+        // Private active and private upcoming never appear as public hero.
+        let priv_live = mk_home_perf(&state, "PrivLiveSecret", false, false, None).await;
+        crate::performance_store::start_performance(&state.db, &priv_live.id)
+            .await
+            .unwrap();
+        let priv_up = mk_home_perf(
+            &state,
+            "PrivUpcomingSecret",
+            true,
+            false,
+            Some("2027-06-01T10:00:00Z".into()),
+        )
+        .await;
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"past\""));
+        assert!(!html.contains("PrivLiveSecret"));
+        assert!(!html.contains("PrivUpcomingSecret"));
+        crate::performance_store::end_performance(&state.db, &priv_live.id)
+            .await
+            .unwrap();
+
+        // Next public upcoming beats past.
+        let far = mk_home_perf(
+            &state,
+            "UpcomingFar",
+            true,
+            true,
+            Some("2027-08-01T10:00:00Z".into()),
+        )
+        .await;
+        let soon = mk_home_perf(
+            &state,
+            "UpcomingSoon",
+            true,
+            true,
+            Some("2027-07-01T10:00:00Z".into()),
+        )
+        .await;
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"upcoming\""));
+        assert!(hero_block(&html).contains("UpcomingSoon"));
+        assert!(!hero_block(&html).contains("UpcomingFar"));
+        assert!(!hero_block(&html).contains("PastOnlyHero"));
+
+        // Public live beats upcoming.
+        let live = mk_home_perf(&state, "LiveNowPublic", false, true, None).await;
+        crate::performance_store::start_performance(&state.db, &live.id)
+            .await
+            .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"live\""));
+        assert!(hero_block(&html).contains("LiveNowPublic"));
+        assert_eq!(html.matches("id=\"primary-hero\"").count(), 1);
+
+        // Unpublishing live makes upcoming win again; trashing upcoming falls back to past.
+        crate::performance_store::set_published(&state.db, &live.id, false)
+            .await
+            .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"upcoming\""));
+        assert!(!html.contains("LiveNowPublic"));
+
+        crate::performance_store::trash_performance(&state.db, &soon.id)
+            .await
+            .unwrap();
+        crate::performance_store::trash_performance(&state.db, &priv_up.id)
+            .await
+            .unwrap();
+        let far_pub2 = mk_home_perf(
+            &state,
+            "UpcomingAfterTrash",
+            true,
+            true,
+            Some("2027-09-01T10:00:00Z".into()),
+        )
+        .await;
+        crate::performance_store::trash_performance(&state.db, &far_pub2.id)
+            .await
+            .unwrap();
+        crate::performance_store::trash_performance(&state.db, &far.id)
+            .await
+            .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(html.contains("data-hero-kind=\"past\""));
+        assert!(hero_block(&html).contains("PastOnlyHero"));
+    }
+
+    #[tokio::test]
+    async fn homepage_cancellation_warning_non_dismissible_and_scoped() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+
+        // Private future cancelled must NOT trigger public warning.
+        let priv_c = mk_home_perf(
+            &state,
+            "PrivCancelled",
+            true,
+            false,
+            Some("2027-12-01T10:00:00Z".into()),
+        )
+        .await;
+        crate::performance_store::cancel_performance(
+            &state.db,
+            &priv_c.id,
+            Some("private sorry".into()),
+        )
+        .await
+        .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(!html.contains("id=\"cancellation-warning\""));
+
+        // Public future cancelled -> single non-dismissible server-rendered warning.
+        let pub_c = mk_home_perf(
+            &state,
+            "PubCancelled",
+            true,
+            true,
+            Some("2027-12-01T10:00:00Z".into()),
+        )
+        .await;
+        crate::performance_store::cancel_performance(&state.db, &pub_c.id, Some("sorry".into()))
+            .await
+            .unwrap();
+        for uri in [
+            "/",
+            "/?dismiss=1",
+            "/?dismiss_warning=1",
+            "/?cancellation_warning_dismissed=true",
+        ] {
+            let html = get_home_html(&state, uri).await;
+            assert_eq!(
+                html.matches("id=\"cancellation-warning\"").count(),
+                1,
+                "banner on {uri}"
+            );
+            let start = html.find("id=\"cancellation-warning\"").unwrap();
+            let rest = &html[start..];
+            let banner = &rest[..rest.find("</div>").unwrap()];
+            assert!(!banner.contains("<button"), "no dismiss button: {banner}");
+            assert!(!banner.contains("dismiss"), "no dismiss action: {banner}");
+        }
+
+        // When cancelled planned date is no longer in the future -> banner disappears.
+        sqlx::query("UPDATE performances SET planned_start_at='2000-01-01T00:00:00Z' WHERE id=?1")
+            .bind(&pub_c.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(!html.contains("id=\"cancellation-warning\""));
+
+        // Restore future date, then move to trash -> banner disappears (trash hides everything).
+        sqlx::query("UPDATE performances SET planned_start_at='2027-12-01T10:00:00Z' WHERE id=?1")
+            .bind(&pub_c.id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert!(
+            get_home_html(&state, "/")
+                .await
+                .contains("id=\"cancellation-warning\"")
+        );
+        crate::performance_store::trash_performance(&state.db, &pub_c.id)
+            .await
+            .unwrap();
+        let html = get_home_html(&state, "/").await;
+        assert!(!html.contains("id=\"cancellation-warning\""));
+        assert!(!html.contains("PubCancelled"));
+    }
+
+    #[tokio::test]
+    async fn homepage_pagination_sec_counts_agenda_timezone_and_dashboard_excludes_trash() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE site_settings SET timezone='Europe/Paris' WHERE id=1")
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let body_sample = "Alpha beta\ngamma **delta**";
+        for i in 0..23 {
+            mk_home_completed(
+                &state,
+                &format!("PubPast{i:02}"),
+                true,
+                body_sample,
+                &format!("2027-01-{:02}T12:00:00Z", i + 1),
+            )
+            .await;
+        }
+        mk_home_completed(
+            &state,
+            "PrivPastSecret",
+            false,
+            "secret",
+            "2027-02-01T12:00:00Z",
+        )
+        .await;
+        let trashed_completed = mk_home_completed(
+            &state,
+            "TrashPastSecret",
+            true,
+            "secret",
+            "2027-02-02T12:00:00Z",
+        )
+        .await;
+        crate::performance_store::trash_performance(&state.db, &trashed_completed.id)
+            .await
+            .unwrap();
+
+        // Page 1: 10 most recent public completed (PubPast22..PubPast13).
+        let html = get_home_html(&state, "/").await;
+        assert_eq!(html.matches("class=\"past-item\"").count(), 10);
+        assert!(html.contains("Page 1 of 3"));
+        assert!(html.contains("PubPast22"));
+        assert!(html.contains("PubPast13"));
+        assert!(!html.contains("PubPast12"));
+        assert!(!html.contains("PrivPastSecret"));
+        assert!(!html.contains("TrashPastSecret"));
+        assert!(html.contains("rel=\"next\""));
+        assert!(!html.contains("rel=\"prev\""));
+        let c = crate::markdown::counts(body_sample);
+        assert!(
+            html.contains(&format!(
+                "{} words · {} characters (SEC, {} without spaces)",
+                c.words, c.sec_with_spaces, c.sec_without_spaces
+            )),
+            "SEC counts rendered: {body_sample}"
+        );
+        assert!(html.contains("10 min 0 s"));
+
+        // Page 2 has remaining 10 (12..03); page 3 has 3 (02..00).
+        let html = get_home_html(&state, "/?page=2").await;
+        assert_eq!(html.matches("class=\"past-item\"").count(), 10);
+        assert!(html.contains("PubPast12") && html.contains("PubPast03"));
+        assert!(!html.contains("PubPast02"));
+        assert!(html.contains("href=\"/?page=1\"") && html.contains("href=\"/?page=3\""));
+
+        let html = get_home_html(&state, "/?page=3").await;
+        assert_eq!(html.matches("class=\"past-item\"").count(), 3);
+        assert!(html.contains("PubPast00") && html.contains("Page 3 of 3"));
+        assert!(html.contains("rel=\"prev\"") && !html.contains("rel=\"next\""));
+
+        // Out-of-range / invalid page params clamp safely without 400.
+        assert!(
+            get_home_html(&state, "/?page=999")
+                .await
+                .contains("Page 3 of 3")
+        );
+        assert!(
+            get_home_html(&state, "/?page=-2")
+                .await
+                .contains("Page 1 of 3")
+        );
+        assert!(
+            get_home_html(&state, "/?page=abc")
+                .await
+                .contains("Page 1 of 3")
+        );
+
+        // Agenda in Europe/Paris: 2027-02-28T23:30Z -> March 1 00:30 CET.
+        mk_home_perf(
+            &state,
+            "AgendaMarchItem",
+            true,
+            true,
+            Some("2027-02-28T23:30:00Z".into()),
+        )
+        .await;
+        // Draft and private items must never appear in public agenda.
+        mk_home_perf(
+            &state,
+            "DraftAgendaSecret",
+            false,
+            true,
+            Some("2027-03-03T10:00:00Z".into()),
+        )
+        .await;
+        mk_home_perf(
+            &state,
+            "PrivAgendaSecret",
+            true,
+            false,
+            Some("2027-03-04T10:00:00Z".into()),
+        )
+        .await;
+        // Trashed scheduled must never appear.
+        let trashed_sched = mk_home_perf(
+            &state,
+            "TrashAgendaSecret",
+            true,
+            true,
+            Some("2027-03-05T10:00:00Z".into()),
+        )
+        .await;
+        crate::performance_store::trash_performance(&state.db, &trashed_sched.id)
+            .await
+            .unwrap();
+
+        let html = get_home_html(&state, "/").await;
+        let start = html.find("id=\"upcoming-agenda\"").unwrap();
+        let end = start + html[start..].find("</section>").unwrap();
+        let agenda = &html[start..end];
+        assert!(agenda.contains("March 2027"), "{agenda}");
+        assert!(!agenda.contains("February 2027"), "{agenda}");
+        assert!(agenda.contains("AgendaMarchItem"));
+        assert!(agenda.contains("00:30 CET"), "{agenda}");
+        assert!(!agenda.contains("DraftAgendaSecret"));
+        assert!(!agenda.contains("PrivAgendaSecret"));
+        assert!(!agenda.contains("TrashAgendaSecret"));
+        assert!(html.contains("href=\"/feed.xml\"") && html.contains("href=\"/calendar.ics\""));
+        assert!(html.contains("Europe/Paris"));
+
+        // Dashboard counts exclude trashed.
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/author")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let dash = body_text(res).await;
+        let non_trashed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM performances WHERE status != 'trashed'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        let all_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM performances")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert!(non_trashed < all_rows);
+        assert!(
+            dash.contains(&format!("id=\"stat-total\">{non_trashed}</p>")),
+            "dashboard total should be {non_trashed}"
+        );
+    }
+
     #[tokio::test]
     async fn scheduled_trash_requires_confirmation_and_retention_settings_save() {
         let state = test_state().await;

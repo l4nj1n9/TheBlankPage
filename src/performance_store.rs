@@ -1109,6 +1109,133 @@ pub async fn recent_completed_performances(
     rows.into_iter().map(row_to_performance).collect()
 }
 
+/// Currently live public performance (homepage hero #1, v1 §5.1).
+pub async fn first_public_active_performance(
+    pool: &SqlitePool,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query(
+        "SELECT * FROM performances WHERE status='active' AND (published=1 OR visibility='public') ORDER BY COALESCE(actual_started_at, created_at) DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    row.map(row_to_performance).transpose()
+}
+
+/// Next upcoming public scheduled performance (homepage hero #2, v1 §5.1).
+/// Prefers the soonest future `planned_start_at`; falls back to the earliest
+/// overdue unstarted scheduled performance if none is in the future.
+pub async fn next_public_scheduled_performance(
+    pool: &SqlitePool,
+    now: OffsetDateTime,
+) -> Result<Option<Performance>, PerformanceError> {
+    let rows = sqlx::query(
+        "SELECT * FROM performances WHERE status='scheduled' AND (published=1 OR visibility='public') ORDER BY planned_start_at IS NULL, planned_start_at ASC, created_at ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let perfs = rows
+        .into_iter()
+        .map(row_to_performance)
+        .collect::<Result<Vec<_>, _>>()?;
+    let future = perfs.iter().position(|p| {
+        p.planned_start_at
+            .as_deref()
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+            .is_some_and(|dt| dt >= now)
+    });
+    Ok(match future {
+        Some(i) => perfs.into_iter().nth(i),
+        None => perfs.into_iter().next(),
+    })
+}
+
+/// Most recent completed public performance (homepage hero #3, v1 §5.1).
+pub async fn most_recent_public_completed_performance(
+    pool: &SqlitePool,
+) -> Result<Option<Performance>, PerformanceError> {
+    let row = sqlx::query(
+        "SELECT * FROM performances WHERE status='completed' AND (published=1 OR visibility='public') ORDER BY COALESCE(actual_ended_at, updated_at) DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    row.map(row_to_performance).transpose()
+}
+
+pub async fn count_public_completed_performances(
+    pool: &SqlitePool,
+) -> Result<i64, PerformanceError> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM performances WHERE status='completed' AND (published=1 OR visibility='public')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
+}
+
+pub async fn list_public_completed_performances_page(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query(
+        "SELECT * FROM performances WHERE status='completed' AND (published=1 OR visibility='public') ORDER BY COALESCE(actual_ended_at, updated_at) DESC, id ASC LIMIT ?1 OFFSET ?2",
+    )
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_performance).collect()
+}
+
+/// At least one public cancelled performance has a planned date still in the future
+/// (v1 §5.1 non-dismissible homepage warning, §9.2).
+pub async fn has_future_public_cancelled_performance(
+    pool: &SqlitePool,
+    now: OffsetDateTime,
+) -> Result<bool, PerformanceError> {
+    let now_s = now
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM performances WHERE status='cancelled' AND (published=1 OR visibility='public') AND planned_start_at IS NOT NULL AND julianday(planned_start_at) > julianday(?1)",
+    )
+    .bind(&now_s)
+    .fetch_one(pool)
+    .await?;
+    Ok(n > 0)
+}
+
+/// Public performances for the homepage upcoming agenda: non-trashed public
+/// `scheduled` (including late unstarted ones) plus public `cancelled` whose
+/// planned date is not in the past (v1 §5.1, §9.2). Drafts and trashed excluded.
+pub async fn list_public_agenda_performances(
+    pool: &SqlitePool,
+    now: OffsetDateTime,
+) -> Result<Vec<Performance>, PerformanceError> {
+    let rows = sqlx::query(
+        "SELECT * FROM performances WHERE status IN ('scheduled', 'cancelled') AND (published=1 OR visibility='public') ORDER BY planned_start_at IS NULL, planned_start_at ASC, created_at ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::new();
+    for row in rows {
+        let p = row_to_performance(row)?;
+        if p.status == PerformanceStatus::Scheduled {
+            out.push(p);
+        } else if p.status == PerformanceStatus::Cancelled {
+            let future = p
+                .planned_start_at
+                .as_deref()
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                .is_some_and(|dt| dt >= now);
+            if future {
+                out.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
 async fn compute_final_text(pool: &SqlitePool, log_id: &str) -> Result<String, PerformanceError> {
     if let Some((snap_seq, snap_text)) =
         crate::events::store::latest_snapshot(pool, log_id)
