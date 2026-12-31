@@ -241,7 +241,7 @@ async fn handle_socket(
             let authorized =
                 match crate::performance_store::get_performance_by_log_id(&state.db, &log_id).await
                 {
-                    Ok(Some(perf)) => crate::performance_store::can_view_performance(
+                    Ok(Some(perf)) => crate::performance_store::can_view_performance_replay(
                         &state.db,
                         &perf,
                         auth_token.as_deref(),

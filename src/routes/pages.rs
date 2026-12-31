@@ -202,7 +202,36 @@ pub async fn author_dashboard(
 #[template(path = "replay.html")]
 struct ReplayTemplate;
 
-pub async fn replay() -> Response {
+#[derive(serde::Deserialize)]
+pub struct ReplayPageQuery {
+    pub log_id: Option<String>,
+}
+
+pub async fn replay(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<ReplayPageQuery>,
+) -> Response {
+    // Server-side enforcement (v1 §5.4, §9.4, active spec §6): a replay deep link
+    // stays valid only while the replay remains publicly available. Unknown log
+    // ids and private/unpublished replays return 404 to anonymous viewers.
+    if let Some(log_id) = q.log_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let perf = performance_store::get_performance_by_log_id(&state.db, log_id)
+            .await
+            .ok()
+            .flatten();
+        let Some(perf) = perf else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let token = crate::auth::cookie_value(&headers);
+        let allowed =
+            performance_store::can_view_performance_replay(&state.db, &perf, token.as_deref())
+                .await
+                .unwrap_or(false);
+        if !allowed {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
     let template = ReplayTemplate;
     match template.render() {
         Ok(html) => Html(html).into_response(),

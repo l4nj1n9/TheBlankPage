@@ -16,16 +16,26 @@
   {% if status == "cancelled" %}<p class="notice"><strong>Cancelled.</strong> {{ cancel_message }}</p>{% endif %}
 </section>
 <section class="status-grid">
-  {% if status == "active" || status == "completed" %}
+  {% if status == "active" %}
   <article class="status-card">
-    <h2>{% if status == "active" %}Live{% else %}Replay{% endif %}</h2>
-    {% if status == "active" %}
+    <h2>Live</h2>
     <p><a class="btn-primary" href="/replay?log_id={{ log_id }}">Join live</a></p>
     <p class="muted">Direct link: <a href="/replay?log_id={{ log_id }}">/replay?log_id={{ log_id }}</a></p>
-    {% else %}
+    <p><a href="/performances/{{ performance_id }}/text">Read current text</a></p>
+  </article>
+  {% else if status == "completed" %}
+  <article class="status-card">
+    <h2>Final text &amp; replay</h2>
+    {% if can_replay %}
     <p><a class="btn-primary" href="/replay?log_id={{ log_id }}">Open replay</a></p>
+    {% else %}
+    <p class="muted">Public replay has been disabled by the author.</p>
     {% endif %}
-    <p><a href="/performances/{{ performance_id }}/text">{% if status == "active" %}Read current text{% else %}Read final text{% endif %}</a></p>
+    {% if show_final_text %}
+    <p><a href="/performances/{{ performance_id }}/text">Read final text</a></p>
+    {% else %}
+    <p class="muted">Final text unpublished by the author.</p>
+    {% endif %}
   </article>
   {% endif %}
   {% if can_subscribe %}
@@ -53,14 +63,28 @@
   <article class="status-card">
     <h2>Details</h2>
     {% if target != "None" %}<p class="muted">Target: {{ target }}</p>{% endif %}
+    {% if expected_duration != "" %}<p class="muted">Expected duration: {{ expected_duration }}</p>{% endif %}
     {% if status == "active" || status == "completed" %}
-    <p class="muted">Words: {{ word_count }} · Characters: {{ char_count }}</p>
+    <p class="muted">Words: {{ word_count }} · Characters (SEC): {{ char_count }} ({{ char_count_no_ws }} without spaces)</p>
     {% if duration != "" %}<p class="muted">Duration: {{ duration }}</p>{% endif %}
-    <p class="muted">Events: {{ event_count }}</p>
+    {% if can_replay %}<p class="muted">Events: {{ event_count }}</p>{% endif %}
     {% endif %}
     <p class="muted">Spectator count: {{ spectators }}</p>
+    {% if status == "active" || status == "completed" %}
+    <p class="muted"><small>SEC counts: rendered text without Markdown syntax; Western words; characters are Unicode code points including line breaks.</small></p>
+    {% endif %}
   </article>
 </section>
+{% if status == "completed" %}
+  {% if show_final_text %}
+  <section class="final-text-section" id="final-text" aria-label="Final text">
+    <h2>Final text</h2>
+    <article class="prose final-text">{{ final_text_html|safe }}</article>
+  </section>
+  {% else if final_text_unpublished_note %}
+  <p class="notice" id="final-text-unpublished">The final text of this performance is not publicly available (unpublished by the author).</p>
+  {% endif %}
+{% endif %}
 <script>
 (() => {
   const el = document.getElementById('countdown');

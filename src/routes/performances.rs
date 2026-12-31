@@ -318,6 +318,8 @@ struct AuthorPerformanceTemplate {
     planned_start_at: String,
     end_at_scheduled_time: String,
     show_spectator_count: String,
+    final_text_published: bool,
+    replay_public: bool,
     csrf_token: String,
 }
 
@@ -361,6 +363,8 @@ pub async fn author_performance_page(
         } else {
             "false".into()
         },
+        final_text_published: perf.final_text_published,
+        replay_public: perf.replay_public,
         csrf_token: crate::auth::csrf_from_cookie(&headers)
             .unwrap_or_else(crate::auth::generate_csrf_token),
     };
@@ -739,6 +743,59 @@ pub async fn set_start_at_time(
     match performance_store::set_start_at_time(&state.db, &id, enabled).await {
         Ok(_) => {
             let default = format!("/author/performances/{id}/edit");
+            Redirect::to(&safe_local_redirect(form.redirect_to, &default)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VisibilityToggleForm {
+    pub csrf_token: String,
+    pub enabled: Option<String>,
+    pub redirect_to: Option<String>,
+}
+
+/// Toggle independent public final-text visibility on a completed performance (v1 §9.4).
+pub async fn set_final_text_visibility(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<VisibilityToggleForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let enabled = form_flag_true(form.enabled.as_deref());
+    match performance_store::set_final_text_published(&state.db, &id, enabled).await {
+        Ok(_) => {
+            let default = format!("/author/performances/{id}");
+            Redirect::to(&safe_local_redirect(form.redirect_to, &default)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Toggle independent public replay access on a completed performance (v1 §9.4).
+pub async fn set_replay_visibility(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<VisibilityToggleForm>,
+) -> Response {
+    if let Err(r) = crate::auth::check_auth(&state, &headers).await {
+        return r;
+    }
+    if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
+        return r;
+    }
+    let enabled = form_flag_true(form.enabled.as_deref());
+    match performance_store::set_replay_public(&state.db, &id, enabled).await {
+        Ok(_) => {
+            let default = format!("/author/performances/{id}");
             Redirect::to(&safe_local_redirect(form.redirect_to, &default)).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
@@ -1151,6 +1208,34 @@ async fn can_view_api_performance(
         .unwrap_or(false)
 }
 
+pub(crate) async fn is_author_request(state: &AppState, headers: &HeaderMap) -> bool {
+    crate::auth::check_auth(state, headers).await.is_ok()
+}
+
+/// Viewer may read the event log / snapshots / replay page / spectator WS (v1 §9.4).
+pub(crate) async fn can_view_replay_request(
+    state: &AppState,
+    perf: &crate::performance::Performance,
+    headers: &HeaderMap,
+) -> bool {
+    let token = crate::auth::cookie_value(headers);
+    performance_store::can_view_performance_replay(&state.db, perf, token.as_deref())
+        .await
+        .unwrap_or(false)
+}
+
+/// Viewer may read the final/current text page (v1 §9.4).
+async fn can_view_text_request(
+    state: &AppState,
+    perf: &crate::performance::Performance,
+    headers: &HeaderMap,
+) -> bool {
+    let token = crate::auth::cookie_value(headers);
+    performance_store::can_view_performance_text(&state.db, perf, token.as_deref())
+        .await
+        .unwrap_or(false)
+}
+
 pub async fn performance_api(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1163,6 +1248,14 @@ pub async fn performance_api(
     };
     if !can_view_api_performance(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let mut perf = perf;
+    if perf.status == crate::performance::PerformanceStatus::Completed
+        && !perf.final_text_published
+        && !is_author_request(&state, &headers).await
+    {
+        // Never leak unpublished final text through the JSON representation (v1 §9.4).
+        perf.final_text = None;
     }
     axum::Json(perf).into_response()
 }
@@ -1213,7 +1306,7 @@ pub async fn performance_events_api(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !can_view_api_performance(&state, &perf, &headers).await {
+    if !can_view_replay_request(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let events = if let Some(from) = q.from_seq {
@@ -1237,7 +1330,7 @@ pub async fn performance_snapshot_api(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !can_view_api_performance(&state, &perf, &headers).await {
+    if !can_view_replay_request(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let snap_t_ms = crate::events::store::latest_snapshot_t_ms(&state.db, &perf.log_id)
@@ -1269,7 +1362,7 @@ async fn resolve_viewable_log(
         .await
         .ok()
         .flatten()?;
-    if can_view_api_performance(state, &perf, headers).await {
+    if can_view_replay_request(state, &perf, headers).await {
         Some(perf)
     } else {
         None
@@ -1400,7 +1493,8 @@ pub async fn performances_page(
             } else {
                 crate::datetime::format_display_tz(&start_at, &time_format, &tz)
             };
-            let can_replay = status == "active" || status == "completed";
+            let can_replay =
+                status == "active" || (status == "completed" && (p.replay_public || is_author));
             PerformanceListItem {
                 id: p.id,
                 title: p.title,
@@ -1502,11 +1596,17 @@ struct PerformanceTemplate {
     spectators: String,
     word_count: String,
     char_count: String,
+    char_count_no_ws: String,
     duration: String,
+    expected_duration: String,
     event_count: String,
     cancel_message: String,
     linked_text_id: String,
     linked_text_title: String,
+    can_replay: bool,
+    show_final_text: bool,
+    final_text_unpublished_note: bool,
+    final_text_html: String,
     show_repo_link: bool,
     csrf_token: String,
     subscribed: bool,
@@ -1563,8 +1663,18 @@ pub async fn performance_page(
     } else {
         String::new()
     };
-    let words = text.split_whitespace().count();
-    let chars = text.chars().count();
+    let text_counts = crate::markdown::counts(&text);
+    let expected_duration = perf
+        .planned_duration_seconds
+        .filter(|d| *d > 0)
+        .map(|d| {
+            if d % 60 == 0 {
+                format!("{} min", d / 60)
+            } else {
+                format!("{} min {} s", d / 60, d % 60)
+            }
+        })
+        .unwrap_or_default();
     let event_count: i64 = if has_content {
         sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id = ?1")
             .bind(&perf.log_id)
@@ -1632,6 +1742,17 @@ pub async fn performance_page(
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let set_csrf_cookie = crate::auth::csrf_from_cookie(&headers).is_none();
     let subscribed = query.subscribed.as_deref() == Some("1");
+    let is_author = is_author_request(&state, &headers).await;
+    let is_completed = perf.status == crate::performance::PerformanceStatus::Completed;
+    let is_active = perf.status == crate::performance::PerformanceStatus::Active;
+    let can_replay = is_active || (is_completed && (perf.replay_public || is_author));
+    let show_final_text = is_active || (is_completed && (perf.final_text_published || is_author));
+    let final_text_unpublished_note = is_completed && !perf.final_text_published && !is_author;
+    let final_text_html = if is_completed && show_final_text {
+        crate::markdown::render_html(&text)
+    } else {
+        String::new()
+    };
     let tpl = PerformanceTemplate {
         title: perf.title.clone(),
         performance_id: perf.id.clone(),
@@ -1645,13 +1766,19 @@ pub async fn performance_page(
         log_id: perf.log_id,
         target,
         spectators,
-        word_count: words.to_string(),
-        char_count: chars.to_string(),
+        word_count: text_counts.words.to_string(),
+        char_count: text_counts.sec_with_spaces.to_string(),
+        char_count_no_ws: text_counts.sec_without_spaces.to_string(),
         duration,
+        expected_duration,
         event_count: event_count.to_string(),
         cancel_message: perf.cancel_message.unwrap_or_default(),
         linked_text_id,
         linked_text_title,
+        can_replay,
+        show_final_text,
+        final_text_unpublished_note,
+        final_text_html,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
         csrf_token: csrf_token.clone(),
         subscribed,
@@ -1683,6 +1810,9 @@ struct PerformanceTextTemplate {
     performance_title: String,
     log_id: String,
     text: String,
+    text_html: String,
+    can_replay: bool,
+    status: String,
     show_repo_link: bool,
 }
 
@@ -1696,7 +1826,7 @@ pub async fn performance_text_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !can_view_api_performance(&state, &perf, &headers).await {
+    if !can_view_text_request(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
     let stored: Option<String> =
@@ -1723,6 +1853,9 @@ pub async fn performance_text_page(
     } else {
         "Current text"
     };
+    let text_html = crate::markdown::render_html(&text);
+    let can_replay = can_view_replay_request(&state, &perf, &headers).await;
+    let status = perf.status.as_str().to_string();
     let tpl = PerformanceTextTemplate {
         title: format!("{text_label} — {}", perf.title),
         text_label: text_label.to_string(),
@@ -1730,6 +1863,9 @@ pub async fn performance_text_page(
         performance_title: perf.title,
         log_id: perf.log_id,
         text,
+        text_html,
+        can_replay,
+        status,
         show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
     };
     Html(tpl.render().unwrap_or_else(|_| "template error".into())).into_response()

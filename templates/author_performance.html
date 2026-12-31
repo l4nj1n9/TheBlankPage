@@ -29,6 +29,27 @@
 
       <div id="editor" data-log-id="{{ log_id }}" data-performance-id="{{ performance_id }}" data-performance-status="{{ status }}" data-target-type="{{ target_kind }}" data-target-value="{{ target_value }}" data-start-at="{{ planned_start_at }}" data-end-at="" data-end-mandatory="{{ end_at_scheduled_time }}" data-show-spectator-count="{{ show_spectator_count }}" aria-label="Writing editor"></div>
 
+      {% if status == "completed" %}
+      <section aria-label="Past performance visibility controls" style="margin:1rem 0;padding:1rem;border:1px solid #d8d2c4;border-radius:6px;">
+        <h2 style="margin-top:0;font-size:1.1rem;">Past performance visibility (independent controls)</h2>
+        <p class="muted">Final text and public replay are controlled independently: unpublishing the final text does not disable replay, and disabling replay does not unpublish the final text. Unpublishing the performance itself hides everything from anonymous visitors.</p>
+        <div class="editor-actions">
+          <span>Final text publicly readable: <strong>{% if final_text_published %}yes{% else %}no{% endif %}</strong></span>
+          <form method="post" action="/author/performances/{{ performance_id }}/final-text-visibility" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="enabled" value="{% if final_text_published %}false{% else %}true{% endif %}" />
+            <button type="submit">{% if final_text_published %}Unpublish final text{% else %}Publish final text{% endif %}</button>
+          </form>
+          <span>Public replay: <strong>{% if replay_public %}enabled{% else %}disabled{% endif %}</strong></span>
+          <form method="post" action="/author/performances/{{ performance_id }}/replay-visibility" style="display:inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="enabled" value="{% if replay_public %}false{% else %}true{% endif %}" />
+            <button type="submit">{% if replay_public %}Disable public replay{% else %}Enable public replay{% endif %}</button>
+          </form>
+        </div>
+      </section>
+      {% endif %}
+
       <div class="editor-actions">
         <button type="button" id="export-log">Export event log (JSON)</button>
         <button type="button" id="clear-draft">Clear local draft</button>
@@ -40,6 +61,7 @@
         <form method="post" action="/author/performances/{{ performance_id }}/cancel" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="text" name="cancel_message" placeholder="Cancel message (optional)" /><button type="submit">Cancel</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Trash</button></form>
         <form method="post" action="/author/performances/{{ performance_id }}/restore" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Restore</button></form>
+        {% if status == "trashed" %}<form method="post" action="/author/performances/{{ performance_id }}/purge" style="display:inline" onsubmit="return confirm('Permanently delete this performance? This cannot be undone.')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Delete permanently</button></form>{% endif %}
         <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
         <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
         {% if text_id != "" %}<a class="muted" href="/author/texts/{{ text_id }}">Linked text</a>{% endif %}

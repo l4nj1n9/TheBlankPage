@@ -297,6 +297,14 @@ pub fn router(config: &Config, state: AppState) -> Router {
             post(performances::unpublish_performance),
         )
         .route(
+            "/author/performances/{id}/final-text-visibility",
+            post(performances::set_final_text_visibility),
+        )
+        .route(
+            "/author/performances/{id}/replay-visibility",
+            post(performances::set_replay_visibility),
+        )
+        .route(
             "/author/performances/{id}/cancel",
             post(performances::cancel_performance),
         )
@@ -4640,6 +4648,401 @@ mod tests {
             &republished
         ));
     }
+    #[tokio::test]
+    async fn past_performance_independent_visibility_routes_and_four_combinations() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-vis-token";
+
+        for (idx, (ftp, rp)) in [(true, true), (true, false), (false, true), (false, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let perf = crate::performance_store::create_performance(
+                &state.db,
+                crate::performance::CreatePerformanceInput {
+                    title: format!("Past {idx}"),
+                    description: None,
+                    planned_start_at: Some("2027-05-01T10:00:00Z".into()),
+                    planned_duration_minutes: Some(30),
+                    target_kind: None,
+                    target_value: None,
+                    published: Some(true),
+                    visibility: Some(crate::editorial::Visibility::Public),
+                    start_at_time: None,
+                    end_at_scheduled_time: None,
+                    show_spectator_count: None,
+                    scheduled: Some(true),
+                    text_id: None,
+                },
+            )
+            .await
+            .unwrap();
+            crate::performance_store::start_performance(&state.db, &perf.id)
+                .await
+                .unwrap();
+            let marker = format!("SecretMarker{idx}");
+            let next_seq: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(seq) + 1, 0) FROM event_log_events WHERE log_id = ?1",
+            )
+            .bind(&perf.log_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            let ev = crate::events::EventEnvelope {
+                event_id: uuid::Uuid::new_v4().to_string(),
+                schema_version: 2,
+                seq: next_seq.max(0) as u64,
+                t_ms: 10,
+                client_ts_ms: None,
+                client_seq: Some(1),
+                kind: crate::events::EventKind::TextInsert,
+                payload: crate::events::EventPayload::TextInsert {
+                    pos: 0,
+                    text: format!("{marker} **bold**"),
+                },
+            };
+            crate::events::store::append_event(&state.db, &perf.log_id, &ev)
+                .await
+                .unwrap();
+            crate::events::store::save_snapshot(
+                &state.db,
+                &perf.log_id,
+                next_seq.max(0) as u64,
+                10,
+                &format!("{marker} **bold**"),
+            )
+            .await
+            .unwrap();
+            crate::performance_store::end_performance(&state.db, &perf.id)
+                .await
+                .unwrap();
+
+            // Toggle via the HTTP endpoints (CSRF enforced).
+            for (path, enabled) in [
+                (
+                    format!("/author/performances/{}/final-text-visibility", perf.id),
+                    ftp,
+                ),
+                (
+                    format!("/author/performances/{}/replay-visibility", perf.id),
+                    rp,
+                ),
+            ] {
+                let res = test_router(state.clone())
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(&path)
+                            .header("host", "127.0.0.1")
+                            .header("content-type", "application/x-www-form-urlencoded")
+                            .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                            .body(Body::from(format!("csrf_token={csrf}&enabled={enabled}")))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::SEE_OTHER, "POST {path}");
+            }
+
+            // CSRF missing -> rejected and state unchanged.
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/author/performances/{}/final-text-visibility",
+                            perf.id
+                        ))
+                        .header("host", "127.0.0.1")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_author={token}"))
+                        .body(Body::from(format!("csrf_token=wrong&enabled={}", !ftp)))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+            // Anonymous surfaces.
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/performances/{}", perf.id))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let html = body_text(res).await;
+            assert_eq!(html.contains(&marker), ftp, "page text {idx}: {html}");
+            assert_eq!(
+                html.contains(&format!("/replay?log_id={}", perf.log_id)),
+                rp,
+                "page replay link {idx}: {html}"
+            );
+
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/performances/{}/text", perf.id))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                if ftp {
+                    StatusCode::OK
+                } else {
+                    StatusCode::NOT_FOUND
+                }
+            );
+
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/performances/{}", perf.id))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let raw = body_text(res).await;
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(v["final_text_published"], serde_json::json!(ftp));
+            assert_eq!(v["replay_public"], serde_json::json!(rp));
+            if ftp {
+                assert!(v["final_text"].as_str().unwrap().contains(&marker));
+            } else {
+                assert!(v["final_text"].is_null());
+                assert!(!raw.contains(&marker));
+            }
+
+            for uri in [
+                format!("/api/performances/{}/events", perf.id),
+                format!("/api/performances/{}/snapshot", perf.id),
+                format!("/api/logs/{}/events", perf.log_id),
+                format!("/api/logs/{}/snapshot", perf.log_id),
+                format!("/replay?log_id={}", perf.log_id),
+            ] {
+                let res = test_router(state.clone())
+                    .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    res.status(),
+                    if rp {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    },
+                    "anonymous {uri} (ftp={ftp}, rp={rp})"
+                );
+            }
+            // Status polling stays available for public past pages in all combinations.
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/performances/{}/status", perf.id))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+
+            // Author session can read text and replay in all four combinations.
+            for uri in [
+                format!("/performances/{}", perf.id),
+                format!("/performances/{}/text", perf.id),
+                format!("/api/performances/{}/events", perf.id),
+                format!("/api/performances/{}/snapshot", perf.id),
+                format!("/api/logs/{}/events", perf.log_id),
+                format!("/api/logs/{}/snapshot", perf.log_id),
+                format!("/replay?log_id={}", perf.log_id),
+            ] {
+                let res = test_router(state.clone())
+                    .oneshot(
+                        Request::builder()
+                            .uri(&uri)
+                            .header("cookie", format!("tbp_author={token}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK, "author {uri}");
+            }
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/performances/{}", perf.id))
+                        .header("cookie", format!("tbp_author={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+            assert!(v["final_text"].as_str().unwrap().contains(&marker));
+
+            // Unpublishing the whole performance revokes all anonymous access while
+            // preserving the two independent preferences.
+            crate::performance_store::set_published(&state.db, &perf.id, false)
+                .await
+                .unwrap();
+            for uri in [
+                format!("/performances/{}", perf.id),
+                format!("/performances/{}/text", perf.id),
+                format!("/api/performances/{}", perf.id),
+                format!("/api/performances/{}/status", perf.id),
+                format!("/api/performances/{}/events", perf.id),
+                format!("/replay?log_id={}", perf.log_id),
+            ] {
+                let res = test_router(state.clone())
+                    .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    res.status(),
+                    StatusCode::NOT_FOUND,
+                    "unpublished anonymous {uri}"
+                );
+            }
+            let cur = crate::performance_store::get_performance(&state.db, &perf.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cur.final_text_published, ftp);
+            assert_eq!(cur.replay_public, rp);
+            crate::performance_store::set_published(&state.db, &perf.id, true)
+                .await
+                .unwrap();
+        }
+
+        // Non-completed performance cannot use §9.4 toggles.
+        let draft = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Draft".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/author/performances/{}/replay-visibility",
+                        draft.id
+                    ))
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}&enabled=false")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn ws_spectator_respects_replay_public_on_completed_logs() {
+        let state = ws_harness::test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let perf = crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: "Completed replay".into(),
+                description: None,
+                planned_start_at: None,
+                planned_duration_minutes: None,
+                target_kind: None,
+                target_value: None,
+                published: Some(true),
+                visibility: None,
+                start_at_time: None,
+                end_at_scheduled_time: None,
+                show_spectator_count: None,
+                scheduled: Some(false),
+                text_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        crate::performance_store::end_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        crate::performance_store::set_replay_public(&state.db, &perf.id, false)
+            .await
+            .unwrap();
+
+        let port = ws_harness::spawn_server(state.clone()).await;
+        let mut anon = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        anon.send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = anon.recv_json_timeout().await;
+        assert_eq!(msg["type"], "error", "anonymous spectator must be refused");
+        assert_eq!(msg["message"], "unauthorized");
+
+        let cookie = format!("tbp_author={token}");
+        let mut author = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        author
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = author.recv_json_timeout().await;
+        assert_ne!(msg["type"], "error", "author must be allowed: {msg}");
+
+        crate::performance_store::set_replay_public(&state.db, &perf.id, true)
+            .await
+            .unwrap();
+        let mut anon2 = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        anon2
+            .send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let msg = anon2.recv_json_timeout().await;
+        assert_ne!(msg["type"], "error", "public replay restored: {msg}");
+    }
+
     #[tokio::test]
     async fn trashed_performance_logs_and_pages_are_hidden_even_from_author_cookie() {
         let state = test_state().await;

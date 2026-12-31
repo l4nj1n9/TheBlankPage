@@ -226,9 +226,70 @@ pub async fn get_performance_by_log_id(
     }
 }
 
-/// Whether a performance's public/replay surfaces may be viewed anonymously.
+/// Whether a performance's public pages are visible (non-trashed and published/public).
 pub fn is_public_performance(p: &Performance) -> bool {
     p.status != PerformanceStatus::Trashed && (p.published || p.visibility == "public")
+}
+
+/// Public (non-author) visibility of the final text (v1 §9.4). Active current text
+/// follows the performance's own visibility; only completed performances use
+/// `final_text_published`.
+pub fn final_text_publicly_visible(p: &Performance) -> bool {
+    is_public_performance(p) && (p.status != PerformanceStatus::Completed || p.final_text_published)
+}
+
+/// Public (non-author) visibility of the event log / replay (v1 §9.4). Live
+/// spectating of an active performance follows the performance's own visibility;
+/// only completed performances use `replay_public`.
+pub fn replay_publicly_visible(p: &Performance) -> bool {
+    is_public_performance(p) && (p.status != PerformanceStatus::Completed || p.replay_public)
+}
+
+async fn has_author_session(
+    pool: &SqlitePool,
+    auth_token: Option<&str>,
+) -> Result<bool, PerformanceError> {
+    let Some(token) = auth_token else {
+        return Ok(false);
+    };
+    crate::auth::user_from_token(pool, token)
+        .await
+        .map(|u| u.is_some())
+        .map_err(|e| PerformanceError::InvalidInput(e.to_string()))
+}
+
+/// May this viewer read the final/current text page and full final text?
+/// An active author session always may (for non-trashed performances); anonymous
+/// viewers are subject to `final_text_publicly_visible` (v1 §9.4 + §6).
+pub async fn can_view_performance_text(
+    pool: &SqlitePool,
+    p: &Performance,
+    auth_token: Option<&str>,
+) -> Result<bool, PerformanceError> {
+    if p.status == PerformanceStatus::Trashed {
+        return Ok(false);
+    }
+    if p.status == PerformanceStatus::Completed && !p.final_text_published {
+        return has_author_session(pool, auth_token).await;
+    }
+    can_view_performance(pool, p, auth_token).await
+}
+
+/// May this viewer read the event log, snapshots, replay page or spectator WS?
+/// An active author session always may (for non-trashed performances); anonymous
+/// viewers are subject to `replay_publicly_visible` (v1 §9.4 + §6).
+pub async fn can_view_performance_replay(
+    pool: &SqlitePool,
+    p: &Performance,
+    auth_token: Option<&str>,
+) -> Result<bool, PerformanceError> {
+    if p.status == PerformanceStatus::Trashed {
+        return Ok(false);
+    }
+    if p.status == PerformanceStatus::Completed && !p.replay_public {
+        return has_author_session(pool, auth_token).await;
+    }
+    can_view_performance(pool, p, auth_token).await
 }
 
 /// Whether the given viewer may read a performance's log/API/WS replay.
@@ -421,8 +482,11 @@ pub async fn end_performance(pool: &SqlitePool, id: &str) -> Result<Performance,
     }
 
     let now = now_rfc3339();
+    // Default on completion (v1 §5.3): both final text and replay are available
+    // to the public when the performance itself is public; the author can then
+    // turn either off independently (v1 §9.4).
     let res = sqlx::query(
-        "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2 WHERE id=?3 AND status='active'",
+        "UPDATE performances SET status='completed', actual_ended_at=?1, updated_at=?1, final_text=?2, final_text_published=1, replay_public=1 WHERE id=?3 AND status='active'",
     )
     .bind(&now)
     .bind(&final_text)
@@ -887,6 +951,62 @@ pub async fn set_published(
     if res.rows_affected() == 0 {
         return Err(PerformanceError::NotFound);
     }
+    get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)
+}
+
+/// Set the independent public final-text toggle on a completed performance (v1 §9.4).
+pub async fn set_final_text_published(
+    pool: &SqlitePool,
+    id: &str,
+    enabled: bool,
+) -> Result<Performance, PerformanceError> {
+    set_completed_flag(
+        pool,
+        id,
+        "UPDATE performances SET final_text_published=?1, updated_at=?2 WHERE id=?3",
+        enabled,
+    )
+    .await
+}
+
+/// Set the independent public replay toggle on a completed performance (v1 §9.4).
+pub async fn set_replay_public(
+    pool: &SqlitePool,
+    id: &str,
+    enabled: bool,
+) -> Result<Performance, PerformanceError> {
+    set_completed_flag(
+        pool,
+        id,
+        "UPDATE performances SET replay_public=?1, updated_at=?2 WHERE id=?3",
+        enabled,
+    )
+    .await
+}
+
+async fn set_completed_flag(
+    pool: &SqlitePool,
+    id: &str,
+    sql: &'static str,
+    enabled: bool,
+) -> Result<Performance, PerformanceError> {
+    let perf = get_performance(pool, id)
+        .await?
+        .ok_or(PerformanceError::NotFound)?;
+    if perf.status != PerformanceStatus::Completed {
+        return Err(PerformanceError::InvalidInput(
+            "final text and replay visibility controls apply only to completed performances".into(),
+        ));
+    }
+    let now = now_rfc3339();
+    sqlx::query(sql)
+        .bind(if enabled { 1i64 } else { 0i64 })
+        .bind(&now)
+        .bind(id)
+        .execute(pool)
+        .await?;
     get_performance(pool, id)
         .await?
         .ok_or(PerformanceError::NotFound)
@@ -1913,5 +2033,114 @@ mod tests {
         assert!(claim_auto_start_alert(&pool, &sched.id).await.unwrap());
         let off = set_start_at_time(&pool, &sched.id, false).await.unwrap();
         assert!(!off.start_at_time);
+    }
+
+    #[tokio::test]
+    async fn independent_visibility_flags_and_viewer_permissions() {
+        let pool = test_pool().await;
+        crate::auth::create_author(&pool, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let author_token = crate::auth::create_session(&pool, &author_id)
+            .await
+            .unwrap();
+
+        let p = create_performance(&pool, perf_input("past", None, false, true))
+            .await
+            .unwrap();
+        assert!(!p.final_text_published && !p.replay_public);
+        // Setters only apply to completed performances.
+        assert!(set_final_text_published(&pool, &p.id, true).await.is_err());
+        assert!(set_replay_public(&pool, &p.id, true).await.is_err());
+
+        start_performance(&pool, &p.id).await.unwrap();
+        let ended = end_performance(&pool, &p.id).await.unwrap();
+        // Default on completion: both enabled (v1 §5.3 / §9.4).
+        assert!(ended.final_text_published && ended.replay_public);
+
+        for ftp in [false, true] {
+            for rp in [false, true] {
+                set_final_text_published(&pool, &p.id, ftp).await.unwrap();
+                set_replay_public(&pool, &p.id, rp).await.unwrap();
+                let cur = get_performance(&pool, &p.id).await.unwrap().unwrap();
+                // Independence: setting one never changes the other.
+                assert_eq!(cur.final_text_published, ftp);
+                assert_eq!(cur.replay_public, rp);
+
+                assert_eq!(
+                    can_view_performance_text(&pool, &cur, None).await.unwrap(),
+                    ftp
+                );
+                assert_eq!(
+                    can_view_performance_replay(&pool, &cur, None)
+                        .await
+                        .unwrap(),
+                    rp
+                );
+                // Author session always allowed regardless of flags.
+                assert!(
+                    can_view_performance_text(&pool, &cur, Some(&author_token))
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    can_view_performance_replay(&pool, &cur, Some(&author_token))
+                        .await
+                        .unwrap()
+                );
+                // Invalid/expired token is not an author session.
+                assert_eq!(
+                    can_view_performance_replay(&pool, &cur, Some("bad-token"))
+                        .await
+                        .unwrap(),
+                    rp
+                );
+
+                // Unpublishing the performance itself overrides both flags without
+                // erasing the stored preferences; republishing restores them.
+                set_published(&pool, &p.id, false).await.unwrap();
+                let unpub = get_performance(&pool, &p.id).await.unwrap().unwrap();
+                assert!(unpub.final_text_published == ftp && unpub.replay_public == rp);
+                assert!(
+                    !can_view_performance_text(&pool, &unpub, None)
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    !can_view_performance_replay(&pool, &unpub, None)
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    can_view_performance_text(&pool, &unpub, Some(&author_token))
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    can_view_performance_replay(&pool, &unpub, Some(&author_token))
+                        .await
+                        .unwrap()
+                );
+                set_published(&pool, &p.id, true).await.unwrap();
+            }
+        }
+
+        // Trashed is hidden from both anonymous and author cookies on these surfaces.
+        trash_performance(&pool, &p.id).await.unwrap();
+        let trashed = get_performance(&pool, &p.id).await.unwrap().unwrap();
+        assert!(
+            !can_view_performance_text(&pool, &trashed, Some(&author_token))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !can_view_performance_replay(&pool, &trashed, Some(&author_token))
+                .await
+                .unwrap()
+        );
     }
 }
