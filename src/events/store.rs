@@ -221,6 +221,20 @@ pub async fn latest_snapshot(
         .map(|(seq, text, _, _)| (seq, text)))
 }
 
+/// Server timestamp (`t_ms`) of the latest snapshot, for time-based seeks (v1 §14).
+pub async fn latest_snapshot_t_ms(
+    pool: &SqlitePool,
+    log_id: &str,
+) -> Result<Option<u64>, StoreError> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT server_ts_ms FROM performance_snapshots WHERE log_id=?1 ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(log_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.0.max(0) as u64))
+}
+
 /// Returns `(seq, text, cursor_utf16, Option<[start, end] utf16>)`.
 pub async fn latest_snapshot_with_state(
     pool: &SqlitePool,

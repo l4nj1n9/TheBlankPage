@@ -100,14 +100,13 @@ Recent commits (local, ahead of origin): see `git log --oneline -10`.
 
 ## 6. How to build / run / verify
 
-Prereqs: Rust toolchain, Node/npm, optional `just`.
+Prereqs: Rust toolchain only (optional `just`). **Node/npm/esbuild are not used and not required**; frontend files in `static/` are native, directly served scripts and styles.
 
 ```bash
-just build          # web assets + cargo build
+just build          # cargo build --release (no web build step)
 cargo run           # http://127.0.0.1:3000
-cargo test
+cargo test --offline
 cargo fmt --check
-cd web && npm run build
 ```
 
 Useful paths (current prototype): `/`, `/author`, `/author/stats`, `/author/works`, `/author/texts/{id}`, `/author/texts/{id}/compare`, `/author/editor` (legacy), `/performances/new`, `/performances/{id}`, `/author/performances/{id}`, `/replay?log_id=...`, `/health`.
@@ -131,13 +130,18 @@ Useful paths (current prototype): `/`, `/author`, `/author/stats`, `/author/work
   - Disconnect semantics (v1 §13): removed disconnect-grace auto-completion from the 5s tick, `UNBOUNDED_DISCONNECT_GRACE_SECONDS` config option and `LiveHub` disconnect timers — an author disconnect never ends a performance; only manual End or server-side mandatory end (`end_at_scheduled_time = 1` at planned end) completes it. Non-mandatory overruns continue past planned end (tested).
   - Tests: 163 passing (added state undo/redo determinism & surrogate boundary tests, undo/redo `validate_payload` tests, store non-mandatory overrun + monotonic `editor_end` test, and WS integration tests for `client_seq`/UTF-16 validation/idempotency/no-broadcast-on-reject, undo/redo→final text + spectator-count frames + live `editor_end` broadcast, author disconnect→reconnect `last_client_seq` continuation). `WsClient` harness extended for 16-bit frames, timeouts, non-blocking reads and clean close.
 
+- [x] **E13a (native frontend core modules, Boa cross-language parity tests, Node/Milkdown removal):**
+  - Removed legacy `web/` Milkdown/esbuild sources and npm build tasks (`justfile`, `.gitignore`, `README.md` updated). The entire frontend is now native, tracked files under `static/` requiring no build step.
+  - `static/markdown.js` (`globalThis.TbpMarkdown`) + Rust mirror `src/markdown.rs`: exact canonical Markdown subset (§2/§3: `#`–`###### `, `**`/`~~`/`*` non-nesting inline spans with strict delimiter rules, `- `/`* `, `<digits>. `, `> `/`>`, `---` `<hr>`, paragraphs joined by `<br>`, HTML escaped, everything else literal); canonical UTF-16 ↔ rendered offset map (`plainText` joins non-blank non-`<hr>` lines by `\n`, contiguous linear/constant segments); SEC counts on rendered `plainText` (words by Western apostrophe rule on `\p{Alphabetic}\p{Number}`, SEC with/without whitespace) plus canonical `TargetKind` progress; `buildRenderOps`/`mountRenderOps`/`renderInto` safe cursor/selection DOM builder using only `textContent`. `static/latex.css` editorial typography + cursor/selection styles.
+  - `static/replay-engine.js` (`globalThis.TbpReplayEngine`): `applyToState`/`applyEnvelope` exact mirror of `DocumentState::apply` (atomic, UTF-16 surrogate boundary checks), `replayFrom`/`replayFromBestEffort`/`replayFromEvents` (snapshot-accelerated time and event-count seeks), `validatePayload`/`validateEventLog` (ingest/format rules), and `ReplayEngine` playback clock (`play`/`pause`/`resume`/`stop`/`setSpeed`/`tick` preserving relative intervals incrementally, `seekToMs`/`seekToEventCount`/`jumpToEvent`, `stopAtMs`, `setLiveEdge`/`ingestLive` dedupe + gap detection). Snapshot APIs now also return `t_ms` and `schema_version` (`latest_snapshot_t_ms`).
+  - Testing without Node: `boa_engine = "0.21.1"` added as a dev-dependency only (production binary never links it). `src/js_tests.rs` and `src/markdown.rs` execute the actual tracked `static/*.js` files in Boa and cross-check HTML/model/offset-map/counts and thousands of replay states (valid + invalid UTF-16/emoji/selection/undo-redo sequences, snapshot-assisted seeks, playback timing/idle preservation/speed scaling/stopAt/live ingest/validation) against Rust. Documented `regress` 0.10.5 (Boa test-only regex engine) Unicode 15.0 table differences vs ICU. Full suite: 171 tests passing, 0 warnings.
+
 Config: env vars (`HOST`, `PORT`, `DATABASE_URL`, `STATIC_DIR`, `RUST_LOG`, `COOKIE_SECURE`, `TRUST_PROXY`, `PUBLIC_BASE_URL`; `UNBOUNDED_DISCONNECT_GRACE_SECONDS` removed in E12 because disconnect never ends a session). See `.env.example`. SMTP and site settings (including `public_base_url`, timezone, `time_format`) are configured in `/author/settings` and stored in the database.
 
 ## 7. Suggested next step
 
-Continue in small tested commits (using native file editing tools):
-1. **Rebuild web bundles where Node is available:** `cd web && npm ci && npm run build` to bake `web/src/` fixes into `static/`, then run browser E2E checks.
-2. **A1/M7 hardening follow-up:** session rotation (`0021`, 24h interval + 2 min grace, absolute 7d expiry unchanged), `config.cookie_secure`-driven `Secure` flags, constant-time CSRF comparison and `Origin`/`Host` checks are now implemented; remaining follow-up is deployment verification (`COOKIE_SECURE=true` + `TRUST_PROXY=true` behind TLS reverse proxy).
-3. **M2/M3 editor+live fidelity (client JS + Rust):** richer semantic undo/redo capture, automatic live resync recovery when a draft diverges, offline queue UX. (Server dedupes WS retries by `(log_id, event_id)` and `(log_id, seq)` races; client resends unacked events — needs `npm run build`.)
-4. **Editorial/public completeness:** the rich author statistics dashboard is implemented at `/author/stats` (E8), real IANA timezones are applied across display, local datetime inputs and stats day buckets (E9), §3.1 author text ordering + §6.4/§7 revision/trash invariants and FK enforcement are implemented (E10), and v1 §8.1/§8.2 `start_at_time` + hero + author alerts, §9.1 edit page, target unit consistency and author push audience are implemented (E11). Next high-value items: replace unbuilt Milkdown/esbuild bundles (`static/author.js`, `static/replay.js` and CSS absent from clean checkouts; npm/Node unavailable) with tracked native HTML/CSS/JS per v1 `ARCHITECTURE.md` §2, align live screen with v1 §10–§14 (immersive no-header shell, centred `Start` gate instead of auto-submit, gauges/colours, completion screen, mandatory end, no local editing while disconnected), and enforce §9.4 independent `final_text_published` / `replay_public` controls (currently unused columns). Multi-format export and granular ACL stay excluded per spec §8/§9.
-Update README/ROADMAP and commit after each significant step.
+Continue in small tested commits on `main` (never push):
+1. **Server editorial/lifecycle/visibility controls (E13b):** independent §9.4 `final_text_published` and `replay_public` toggles enforced on page/text/API/RSS/replay/WS surfaces; §9.3 scheduled-trash informed confirmation and retention purge; §5.1 homepage hero/cancelled banner/calendar and §5.2/§5.3 past-page foundations.
+2. **Metrics sampling & privacy (E13c):** periodic SEC + spectator samples and privacy-preserving hashed spectator visits, `/api/performances/{id}/metrics` with `show_spectator_count` gating, `docs/PRIVACY.md`.
+3. **Native live authoring screen (E14):** `static/author-core.js` gesture/gauge/ack-health pure modules (Boa-tested) + `static/author.js`/`author.css` + immersive `author_performance.html` (centered `Start` gate, fullscreen best-effort, WS `client_seq`/`ack`/reconnect without offline editing, progressive-formatting mapping via `TbpMarkdown`, target/time gauges, completion screen) and management page for completed/cancelled/trashed.
+4. **Spectator live/replay & author replay (E15/E16):** native `replay.html`/`replay.js` with individual playback position decoupled from live edge and shareable `t_ms` links, waiting room §5.2 (hundredths countdown, late counter, auto-redirect/cancel in place), past page §5.3 inline Markdown rendering, author replay §15 (4-series chart with red playhead + click-to-seek), dashboard §8.3, author nav §7, backup/restore doc + `VACUUM INTO` test §19.

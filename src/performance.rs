@@ -96,8 +96,8 @@ impl TargetKind {
     /// Count how much of `text` satisfies a target of this kind.
     /// - `Words`: whitespace-delimited words (`split_whitespace`), matching stats and public pages.
     /// - `Characters`: non-whitespace characters ("Characters (no spaces)" label), counted as
-    ///   Unicode scalar values (`chars().count()` of non-whitespace), matching `web/src/author.js`
-    ///   (`Array.from(markdown.replace(/\s/g, '')).length`) and `chars_no_spaces` data-target-type.
+    ///   Unicode scalar values (`chars().count()` of non-whitespace on canonical text), matching
+    ///   `TbpMarkdown.counts(text).canonicalNonWhitespace` in `static/markdown.js` (§12 target gauge).
     pub fn count_achieved(self, text: &str) -> i64 {
         match self {
             Self::Words => text.split_whitespace().count() as i64,

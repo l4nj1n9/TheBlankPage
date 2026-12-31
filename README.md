@@ -1,56 +1,45 @@
 # The Blank Page
 
-A web-based writing performance platform where the act of writing becomes a live experience. Watch an author create a text in real time, follow the process, and revisit recorded sessions through interactive replays.
+A web platform where writing becomes a live performance. Spectators follow an author writing in real time, revisit recorded sessions through an interactive replay engine, and read the resulting texts, works, and revisions.
 
-> Status: early prototype — **realignment in progress** against the canonical spec package. See [`specification/`](specification/README.md) (source of truth) and [ROADMAP.md](ROADMAP.md).
+> Canonical specification: [`specification/EDITORIAL_MODEL_AND_LIFECYCLE.md`](specification/EDITORIAL_MODEL_AND_LIFECYCLE.md) (active source of truth), complemented by [`specification/v1/`](specification/v1/) where not contradicted. Progress log: [ROADMAP.md](ROADMAP.md).
 
-## Current state (prototype, being realigned)
+## Architecture
 
-Implemented prototype pieces (to be aligned with `specification/`):
+- **Server only in Rust**: Axum (HTTP + WebSockets), Tokio, SQLx/SQLite (WAL, migrations applied at startup), Askama server-rendered templates.
+- **Native browser frontend — zero build step**: plain HTML/CSS/JavaScript files tracked directly in `static/` and served as-is by Axum. No Node.js, npm, esbuild, bundler, or Milkdown dependency exists or is required, in development as in production.
+  - `static/markdown.js` (`TbpMarkdown`): canonical Markdown subset parser/renderer, UTF-16 canonical ↔ rendered offset map, safe DOM builder (`textContent` only), and SEC rendered-text counts (§2, §3, §12).
+  - `static/replay-engine.js` (`TbpReplayEngine`): deterministic event-log interpreter (UTF-16 coordinates, atomic state transitions, sequence and schema validation) and playback engine (play/pause/resume/stop, speed scaling that preserves relative intervals including idle periods, seek by time/event count with snapshot acceleration, stop-at instant, live ingestion).
+  - `static/latex.css`: shared editorial typography (LaTeX-inspired measure, light/dark themes, cursor/selection styles).
+  - `static/start-at-time.js`, `static/app.css`, `static/sw.js`: start-at-time scheduling UX, site chrome, and push notification service worker.
+- **Exact Rust ↔ JS parity, verified without Node**: `src/markdown.rs` and `src/events/state.rs` are the authoritative Rust mirrors of the JS interpreter and renderer. `cargo test` evaluates the actual tracked `static/*.js` scripts inside [`boa_engine`](https://crates.io/crates/boa_engine) (a **dev-dependency only**, never linked into the server binary) and cross-checks thousands of states, HTML renders, counts, and offset mappings against Rust. Real browsers execute the same `static/*.js` files directly.
 
-- **Foundation**: Rust/Axum server (Tokio), Askama templates, `GET /` (home skeleton), `GET /health`, static assets (`/static/*`), SQLite (SQLx) with migrations at startup, env-based config, graceful shutdown.
-- **Event engine (v2 prototype)**: versioned event-log format (`the-blank-page.event-log`, v2, JSON), event envelope (`event_id`, `schema_version`, `seq`, server `t_ms`, optional `client_ts_ms`), text/cursor/selection + paste/undo/redo/start/end event types (contract), deterministic reconstruction (UTF-16 offsets), idempotent append, snapshots table, tests.
-- **Author editor (prototype)**: `/author` page with a Milkdown (`@milkdown/kit`) Markdown editor (bold/italic/headings/blockquote), per-mutation event generation, local draft autosave/restore (`localStorage`), JSON event-log export.
-- **Replay engine (prototype)**: `/replay` page with a standalone JS replay engine (loads v1 JSON logs), play/pause, speed control, timeline scrub, in-memory snapshots, and Milkdown read-only rendering styled with LaTeX.css.
-- **Live distribution (prototype)**: WebSocket endpoint `/ws/live` (bidirectional). Author editor sends events to server; server assigns authoritative `seq`/`t_ms`, persists to SQLite, broadcasts to spectators. Replay can connect live and catch up by `last_seq`.
-- **Performance management (prototype)**: performances table/model/state machine (`draft/scheduled/active/completed/cancelled/trashed`), performance creation + author performance page, performance-bound WS log, basic target/time/spectator indicators.
-- **Editorial model (in progress)**: `Work/Text/Revision` foundation, manual revisions, text/work visibility, trash/restore basics, public work/text pages, and performance-to-revision creation on end.
+## Implemented highlights
 
-Known gaps vs canonical spec: stronger rate limiting/hardening, full undo/redo semantic capture (current: markers + diff text effects; replayed text is deterministic), push keygen depends on Node at setup (pragmatic), email retry/templating, richer stats/dashboard, accessibility/security audit. Implemented: SMTP setup + password reset + double opt-in subscription + unsubscribe, basic login rate limit, COOKIE_SECURE env, snapshot seek (server/API/replay bootstrap), VAPID keys stored/generated at setup, SW + browser push subscribe, push send on schedule/cancel, RSS/ICS, cancel/trash/restore. See `specification/IMPLEMENTATION_PLAN.md`.
+- **Editorial model**: `Work` / `Text` / `Revision` hierarchy, manual revisions, revision comparison and copy-as-new-current, public/private visibility rules (earlier public revisions remain public), trash/restore with cascade to linked performances, trash retention/purge, author statistics (`/author/stats`) and dashboard.
+- **Performance lifecycle**: `draft` / `scheduled` / `active` / `completed` / `cancelled` / `trashed` state machine, `start_at_time` auto-start with 5s server tick and failure alerts (email + author push), performance-bound event logs with `client_seq` idempotency, snapshots every 50 events, scheduled end (`end_at_scheduled_time`), trashed performances excluded from public surfaces, feeds, APIs, and WebSockets.
+- **Distribution & community**: WebSocket live distribution (`/ws/live`) with catch-up and per-log sequence validation, RSS feed and ICS calendar, email subscriptions with double opt-in and unsubscribe tokens, durable SMTP retry queue with backoff and dead-letter state, password reset and session rotation, persistent login/subscription rate limiting, Web Push (pure-Rust VAPID key generation in `src/push.rs`, subscriptions, author auto-start alerts), site timezone support via pure-Rust TZif + POSIX parser (`src/tz.rs`).
 
 ## Development
 
-Prerequisites: Rust toolchain (cargo), Node.js/npm (for web assets), and optionally [`just`](https://just.systems/).
-
-Build everything (web assets + Rust):
+Prerequisites: a Rust toolchain (`cargo`, `rustc`). Optionally [`just`](https://just.systems/). **Node.js/npm is not needed and not used.**
 
 ```bash
-just build
-```
-
-Or manually:
-
-```bash
-cd web && npm ci && npm run build && cd ..
+# Build (debug or release)
 cargo build
-```
+cargo build --release        # or: just build
 
-Run the app:
-
-```bash
+# Run the server (applies SQLite migrations automatically)
 cargo run
-```
 
-The app listens on `http://127.0.0.1:3000` by default. Author dashboard: `http://127.0.0.1:3000/author`. Works: `/author/works`. New performance: `http://127.0.0.1:3000/performances/new`. Performance editor: `/author/performances/{id}`. Legacy editor (fixed `live` channel): `/author/editor`. Replay: `http://127.0.0.1:3000/replay` (load a v1 JSON event log, or click “Connect live”; supports `?log_id=...&t_ms=...`).
+# Run the full test suite (Rust unit/integration + Boa JS cross-checks)
+cargo test --offline         # or: just test
 
-> **DB reset required after realignment steps** (migrations were rewritten): `rm -f data/the-blank-page.db*` then run again.
-
-Useful checks:
-
-```bash
-cargo test
+# Format check
 cargo fmt --check
 ```
+
+By default the app listens on `http://127.0.0.1:3000`. Initial author setup: `http://127.0.0.1:3000/setup`. Author dashboard: `/author`. Works: `/author/works`. New performance: `/performances/new`. Live authoring screen: `/author/performances/{id}`. Replay: `/replay?log_id=...` (supports `t_ms`).
 
 ## Configuration
 
@@ -63,13 +52,19 @@ Configuration is read from environment variables (see `.env.example`):
 | `DATABASE_URL` | `sqlite:data/the-blank-page.db` | SQLite database URL (parent dir created on startup) |
 | `STATIC_DIR` | `static` | Static files directory |
 | `RUST_LOG` | `the_blank_page=debug,tower_http=debug` | Log filter |
+| `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS (marks cookies `Secure`) |
+| `TRUST_PROXY` | `false` | Set `true` only behind a trusted reverse proxy setting `X-Forwarded-For` / `X-Real-IP` (per-IP rate limiting) |
+| `PUBLIC_BASE_URL` | (auto from Host / settings) | Canonical base URL for absolute links in emails and RSS |
+
+SMTP and site settings (including site timezone and public base URL override) are configured in `/setup` and `/author/settings` and stored in the database.
 
 ## Deployment (production)
 
-The application serves plain HTTP. In production it is intended to run behind [Caddy](https://caddyserver.com/), which handles TLS termination and reverse-proxies to the app (including WebSocket traffic, used in later phases).
+The application serves plain HTTP and is intended to run behind [Caddy](https://caddyserver.com/) (TLS termination, reverse proxy for HTTP and WebSockets). See [`Caddyfile.example`](Caddyfile.example).
 
-- Development: run the app directly (`cargo run`), no Caddy required.
-- Production: run the app on a private/local address and expose it only through Caddy. See [`Caddyfile.example`](Caddyfile.example).
+- Build once with `cargo build --release`; deploy the binary together with `templates/` (compiled in by Askama at build time), `migrations/` (embedded at build time), and the `static/` directory.
+- Set `COOKIE_SECURE=true`, `TRUST_PROXY=true` (when behind Caddy), `PUBLIC_BASE_URL`, and `DATABASE_URL`.
+- Database backups: stop writes or use SQLite online backup (`VACUUM INTO`) and store a copy of `.env` / site settings.
 
 ## License
 

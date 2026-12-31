@@ -28,3 +28,6 @@ web-push = { version = "0.10", default-features = false, features = ["hyper-clie
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
+# Test-only JS engine to execute tracked static/*.js modules in `cargo test --offline`
+# without Node/npm. Never linked into the production server binary.
+boa_engine = "0.21.1"

@@ -1240,10 +1240,16 @@ pub async fn performance_snapshot_api(
     if !can_view_api_performance(&state, &perf, &headers).await {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
+    let snap_t_ms = crate::events::store::latest_snapshot_t_ms(&state.db, &perf.log_id)
+        .await
+        .ok()
+        .flatten();
     match crate::events::store::latest_snapshot_with_state(&state.db, &perf.log_id).await {
         Ok(Some((seq, text, cursor, selection))) => axum::Json(serde_json::json!({
             "log_id": perf.log_id,
             "seq": seq,
+            "t_ms": snap_t_ms,
+            "schema_version": 2,
             "text": text,
             "cursor": cursor,
             "selection": selection,
@@ -1304,10 +1310,16 @@ pub async fn log_snapshot_api(
     {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
+    let snap_t_ms = crate::events::store::latest_snapshot_t_ms(&state.db, &log_id)
+        .await
+        .ok()
+        .flatten();
     match crate::events::store::latest_snapshot_with_state(&state.db, &log_id).await {
         Ok(Some((seq, text, cursor, selection))) => axum::Json(serde_json::json!({
             "log_id": log_id,
             "seq": seq,
+            "t_ms": snap_t_ms,
+            "schema_version": 2,
             "text": text,
             "cursor": cursor,
             "selection": selection,

@@ -1,0 +1,151 @@
+/*
+ * The Blank Page — Editorial typography and shared document presentation.
+ * Used by live authoring, spectator live, spectator replay and author replay so
+ * live and replay share the exact same presentation rules (AUTHORING §8, §16).
+ * No external font/CDN dependency; graceful system serif stack.
+ */
+
+:root {
+  --tbp-paper: #fbf9f5;
+  --tbp-ink: #1d1b18;
+  --tbp-muted: #6b665e;
+  --tbp-rule: #d8d2c7;
+  --tbp-quote-border: #b7ad9c;
+  --tbp-selection-bg: rgba(66, 133, 244, 0.22);
+  --tbp-selection-bg-dark: rgba(138, 180, 248, 0.32);
+  --tbp-cursor-color: #1d1b18;
+  --tbp-cursor-width: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tbp-paper: #161512;
+    --tbp-ink: #ece7dd;
+    --tbp-muted: #a39d92;
+    --tbp-rule: #3a372f;
+    --tbp-quote-border: #5e584c;
+    --tbp-cursor-color: #ece7dd;
+  }
+}
+
+.tbp-document-theme[data-theme="dark"] {
+  --tbp-paper: #161512;
+  --tbp-ink: #ece7dd;
+  --tbp-muted: #a39d92;
+  --tbp-rule: #3a372f;
+  --tbp-quote-border: #5e584c;
+  --tbp-selection-bg: var(--tbp-selection-bg-dark);
+  --tbp-cursor-color: #ece7dd;
+}
+
+.tbp-document-theme[data-theme="light"] {
+  --tbp-paper: #fbf9f5;
+  --tbp-ink: #1d1b18;
+  --tbp-muted: #6b665e;
+  --tbp-rule: #d8d2c7;
+  --tbp-quote-border: #b7ad9c;
+  --tbp-selection-bg: rgba(66, 133, 244, 0.22);
+  --tbp-cursor-color: #1d1b18;
+}
+
+.tbp-doc,
+.prose-md {
+  color: var(--tbp-ink);
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  font-size: 1.2rem;
+  line-height: 1.68;
+  max-width: 33em;
+  margin-left: auto;
+  margin-right: auto;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.tbp-doc h1,
+.tbp-doc h2,
+.tbp-doc h3,
+.tbp-doc h4,
+.tbp-doc h5,
+.tbp-doc h6,
+.prose-md h1,
+.prose-md h2,
+.prose-md h3 {
+  font-weight: 700;
+  line-height: 1.22;
+  margin: 1.35em 0 0.5em;
+  letter-spacing: -0.01em;
+}
+
+.tbp-doc h1 { font-size: 1.9em; margin-top: 0.6em; }
+.tbp-doc h2 { font-size: 1.5em; }
+.tbp-doc h3 { font-size: 1.28em; }
+.tbp-doc h4 { font-size: 1.14em; }
+.tbp-doc h5 { font-size: 1.05em; }
+.tbp-doc h6 { font-size: 1em; color: var(--tbp-muted); }
+
+.tbp-doc p,
+.prose-md p {
+  margin: 0.85em 0;
+}
+
+.tbp-doc strong { font-weight: 700; }
+.tbp-doc em { font-style: italic; }
+.tbp-doc del { text-decoration: line-through; opacity: 0.82; }
+
+.tbp-doc ul,
+.tbp-doc ol {
+  margin: 0.85em 0;
+  padding-left: 1.6em;
+}
+
+.tbp-doc li {
+  margin: 0.28em 0;
+}
+
+.tbp-doc blockquote {
+  margin: 1.05em 0;
+  padding: 0.15em 0 0.15em 1.15em;
+  border-left: 3px solid var(--tbp-quote-border);
+  color: var(--tbp-ink);
+  font-style: italic;
+}
+
+.tbp-doc blockquote p {
+  margin: 0.35em 0;
+}
+
+.tbp-doc hr {
+  border: 0;
+  border-top: 1px solid var(--tbp-rule);
+  margin: 1.8em auto;
+  width: 38%;
+}
+
+/* Live cursor & spectator selection (CSS-controlled, semantic-free) */
+.tbp-cursor {
+  display: inline-block;
+  width: var(--tbp-cursor-width);
+  height: 1.25em;
+  margin-left: calc(-1 * var(--tbp-cursor-width) / 2);
+  margin-right: calc(-1 * var(--tbp-cursor-width) / 2);
+  vertical-align: -0.22em;
+  background: var(--tbp-cursor-color);
+  border-radius: 1px;
+  pointer-events: none;
+  user-select: none;
+  animation: tbp-cursor-blink 1.06s steps(2, start) infinite;
+}
+
+@keyframes tbp-cursor-blink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0.2; }
+}
+
+.tbp-selection {
+  background: var(--tbp-selection-bg);
+  border-radius: 2px;
+}
+
+.tbp-doc[data-editing="true"] .tbp-cursor {
+  display: none;
+}

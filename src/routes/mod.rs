@@ -6420,7 +6420,7 @@ mod tests {
         assert!(body.contains("1200 characters (no spaces)"));
 
         // Author live page renders target progress element and data-target-type="characters"
-        // (handled by web/src/author.js updateTarget).
+        // (handled by static/author.js target gauge).
         let res = app
             .clone()
             .oneshot(form_request(

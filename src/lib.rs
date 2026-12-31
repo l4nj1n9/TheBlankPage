@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod js_tests;
+
 pub mod auth;
 pub mod base_url;
 pub mod config;
@@ -18,3 +21,4 @@ pub mod stats;
 pub mod tz;
 
 pub use config::Config;
+pub mod markdown;
