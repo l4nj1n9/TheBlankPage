@@ -29,6 +29,8 @@ struct SettingsTemplate {
     new_revision_default_visibility: String,
     public_base_url: String,
     upcoming_hero_lead_minutes: i64,
+    trash_retention_days: i64,
+    trash_planned_retention_days: i64,
     mail_queue_pending: i64,
     mail_queue_dead: i64,
     mail_dead_letters: Vec<MailDeadItem>,
@@ -54,6 +56,8 @@ struct SettingsRow {
     new_revision_default_visibility: String,
     public_base_url: String,
     upcoming_hero_lead_minutes: i64,
+    trash_retention_days: i64,
+    trash_planned_retention_days: i64,
 }
 
 #[derive(Clone)]
@@ -65,7 +69,7 @@ struct AuthorRow {
 }
 
 async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
-    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility, public_base_url, upcoming_hero_lead_minutes FROM site_settings WHERE id=1")
+    let row = sqlx::query("SELECT time_format, timezone, smtp_host, smtp_port, smtp_username, smtp_password, smtp_from, smtp_tls, show_repo_link, new_revision_default_visibility, public_base_url, upcoming_hero_lead_minutes, trash_retention_days, trash_planned_retention_days FROM site_settings WHERE id=1")
         .fetch_one(pool).await.map_err(|e| e.to_string())?;
     use sqlx::Row;
     Ok(SettingsRow {
@@ -81,6 +85,8 @@ async fn load_settings(pool: &sqlx::SqlitePool) -> Result<SettingsRow, String> {
         new_revision_default_visibility: row.get("new_revision_default_visibility"),
         public_base_url: row.get("public_base_url"),
         upcoming_hero_lead_minutes: row.get::<i64, _>("upcoming_hero_lead_minutes"),
+        trash_retention_days: row.get::<i64, _>("trash_retention_days"),
+        trash_planned_retention_days: row.get::<i64, _>("trash_planned_retention_days"),
     })
 }
 
@@ -159,6 +165,8 @@ async fn render_page(
                 new_revision_default_visibility: s.new_revision_default_visibility,
                 public_base_url: s.public_base_url,
                 upcoming_hero_lead_minutes: s.upcoming_hero_lead_minutes,
+                trash_retention_days: s.trash_retention_days,
+                trash_planned_retention_days: s.trash_planned_retention_days,
                 mail_queue_pending,
                 mail_queue_dead,
                 mail_dead_letters,
@@ -206,6 +214,7 @@ pub async fn page(
         Some("tz") => "Invalid timezone. Use an IANA name like Europe/Paris or UTC.".into(),
         Some("base_url") => "Invalid public base URL. Use an absolute http(s) URL such as https://example.com (without query string).".into(),
         Some("lead_time") => "Invalid upcoming hero lead time. Use a whole number of minutes between 0 and 1440.".into(),
+        Some("retention") => "Invalid trash retention period. Use whole numbers of days between 0 and 3650.".into(),
         _ => String::new(),
     };
     render_page(&state, h, s, a, csrf, error, message).await
@@ -233,6 +242,8 @@ pub struct FormData {
     pub new_revision_default_visibility: Option<String>,
     pub public_base_url: Option<String>,
     pub upcoming_hero_lead_minutes: Option<String>,
+    pub trash_retention_days: Option<String>,
+    pub trash_planned_retention_days: Option<String>,
 }
 
 pub async fn save(
@@ -279,9 +290,27 @@ pub async fn save(
                 _ => return Redirect::to("/author/settings?err=lead_time").into_response(),
             },
         };
-    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11, public_base_url=?12, upcoming_hero_lead_minutes=COALESCE(?13, upcoming_hero_lead_minutes) WHERE id=1")
+    let parse_retention_days = |raw: Option<&str>| -> Result<Option<i64>, Response> {
+        match raw.map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(n) if (0..=3650).contains(&n) => Ok(Some(n)),
+                _ => Err(Redirect::to("/author/settings?err=retention").into_response()),
+            },
+        }
+    };
+    let trash_retention_days = match parse_retention_days(form.trash_retention_days.as_deref()) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let trash_planned_retention_days =
+        match parse_retention_days(form.trash_planned_retention_days.as_deref()) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let _ = sqlx::query("UPDATE site_settings SET time_format=?1, timezone=?2, smtp_host=?3, smtp_port=?4, smtp_username=?5, smtp_password=?6, smtp_from=?7, smtp_tls=?8, updated_at=?9, show_repo_link=?10, new_revision_default_visibility=?11, public_base_url=?12, upcoming_hero_lead_minutes=COALESCE(?13, upcoming_hero_lead_minutes), trash_retention_days=COALESCE(?14, trash_retention_days), trash_planned_retention_days=COALESCE(?15, trash_planned_retention_days) WHERE id=1")
         .bind(form.time_format.trim()).bind(&tz).bind(form.smtp_host.trim()).bind(form.smtp_port)
-        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default).bind(&public_base_url).bind(upcoming_hero_lead_minutes)
+        .bind(form.smtp_username.trim()).bind(&form.smtp_password).bind(form.smtp_from.trim()).bind(form.smtp_tls.trim()).bind(&now).bind(show_repo_link).bind(new_rev_default).bind(&public_base_url).bind(upcoming_hero_lead_minutes).bind(trash_retention_days).bind(trash_planned_retention_days)
         .execute(&state.db).await;
     // update author
     let username = form.username.trim();

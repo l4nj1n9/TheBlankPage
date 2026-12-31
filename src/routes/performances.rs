@@ -644,17 +644,41 @@ pub async fn cancel_performance(
     }
 }
 
+#[derive(Deserialize)]
+pub struct TrashForm {
+    pub csrf_token: String,
+    pub confirm_informed: Option<String>,
+}
+
 pub async fn trash_performance(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(id): Path<String>,
-    Form(form): Form<ActionForm>,
+    Form(form): Form<TrashForm>,
 ) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
     if let Err(r) = crate::auth::check_csrf(&headers, &form.csrf_token) {
         return r;
+    }
+    // v1 §9.3: before moving a scheduled performance to the trash, warn the author
+    // that people may already have been informed and require explicit confirmation.
+    // Enforced server-side so bypassing the UI checkbox cannot skip the warning.
+    match performance_store::get_performance(&state.db, &id).await {
+        Ok(Some(p)) => {
+            if p.status == crate::performance::PerformanceStatus::Scheduled
+                && !form_flag_true(form.confirm_informed.as_deref())
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "This performance is scheduled: people may already have been informed. Explicit confirmation (confirm_informed=true) is required to move it to the trash.",
+                )
+                    .into_response();
+            }
+        }
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
     match performance_store::trash_performance(&state.db, &id).await {
         Ok(_) => Redirect::to(&format!("/author/performances/{id}")).into_response(),

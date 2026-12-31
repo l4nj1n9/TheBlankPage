@@ -604,6 +604,68 @@ pub async fn purge_performance(pool: &SqlitePool, id: &str) -> Result<(), Perfor
     Ok(())
 }
 
+/// Load configured trash retention periods in days `(since_trash, relative_to_planned)`.
+pub async fn load_trash_retention_days(pool: &SqlitePool) -> Result<(i64, i64), PerformanceError> {
+    let row = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT trash_retention_days, trash_planned_retention_days FROM site_settings WHERE id=1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.unwrap_or((30, 30)))
+}
+
+/// Automatic permanent deletion of expired trashed performances (v1 §9.3).
+///
+/// Only independently trashed performances (`trashed_by_parent_id IS NULL`) are
+/// eligible: cascade-trashed descendants follow their parent text/work lifecycle
+/// (active spec §7.2/§7.4). A performance is purged only strictly after the LATER
+/// of `trashed_at + since_trash` and `planned_start_at + relative_to_planned`
+/// (when `planned_start_at` is set; otherwise only the trash-age threshold applies).
+/// Surviving revisions are detached, never deleted (§7.5, handled by `purge_performance`).
+pub async fn purge_expired_trashed_performances_at(
+    pool: &SqlitePool,
+    now: OffsetDateTime,
+) -> Result<Vec<String>, PerformanceError> {
+    let (days_since_trash, days_after_planned) = load_trash_retention_days(pool).await?;
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT id, trashed_at, planned_start_at FROM performances WHERE status='trashed' AND trashed_at IS NOT NULL AND trashed_by_parent_id IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut purged = Vec::new();
+    for (id, trashed_at, planned_start_at) in rows {
+        let Ok(trashed_dt) = OffsetDateTime::parse(&trashed_at, &Rfc3339) else {
+            continue;
+        };
+        let mut threshold = trashed_dt + Duration::days(days_since_trash.max(0));
+        if let Some(t2) = planned_start_at
+            .as_deref()
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+            .map(|dt| dt + Duration::days(days_after_planned.max(0)))
+        {
+            if t2 > threshold {
+                threshold = t2;
+            }
+        }
+        if now <= threshold {
+            continue;
+        }
+        match purge_performance(pool, &id).await {
+            Ok(()) => purged.push(id),
+            // Raced with manual restore/purge.
+            Err(PerformanceError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(purged)
+}
+
+pub async fn purge_expired_trashed_performances(
+    pool: &SqlitePool,
+) -> Result<Vec<String>, PerformanceError> {
+    purge_expired_trashed_performances_at(pool, OffsetDateTime::now_utc()).await
+}
+
 pub async fn restore_performance(
     pool: &SqlitePool,
     id: &str,
@@ -2142,5 +2204,171 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn trash_retention_purge_uses_later_threshold_and_preserves_revisions() {
+        use crate::editorial::{RevisionSource, Visibility};
+        let pool = test_pool().await;
+        // Configure 30 days since trash, 45 days after planned start.
+        sqlx::query(
+            "UPDATE site_settings SET trash_retention_days=30, trash_planned_retention_days=45 WHERE id=1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(load_trash_retention_days(&pool).await.unwrap(), (30, 45));
+
+        let base = OffsetDateTime::parse("2027-06-01T12:00:00Z", &Rfc3339).unwrap();
+        let rfc = |dt: OffsetDateTime| dt.format(&Rfc3339).unwrap();
+
+        // Helper to create a trashed performance with controlled timestamps.
+        async fn trashed_at(
+            pool: &SqlitePool,
+            title: &str,
+            planned: Option<&str>,
+            trashed: OffsetDateTime,
+        ) -> Performance {
+            let p = create_performance(
+                pool,
+                perf_input(title, planned.map(str::to_string), false, true),
+            )
+            .await
+            .unwrap();
+            start_performance(pool, &p.id).await.unwrap();
+            end_performance(pool, &p.id).await.unwrap();
+            trash_performance(pool, &p.id).await.unwrap();
+            sqlx::query("UPDATE performances SET trashed_at=?1 WHERE id=?2")
+                .bind(trashed.format(&Rfc3339).unwrap())
+                .bind(&p.id)
+                .execute(pool)
+                .await
+                .unwrap();
+            get_performance(pool, &p.id).await.unwrap().unwrap()
+        }
+
+        // Case A: planned far in the past -> since-trash (30d) threshold is later.
+        let past_planned = rfc(base - Duration::days(200));
+        let pa = trashed_at(&pool, "case-a", Some(&past_planned), base).await;
+
+        // Case B: planned AFTER trashing -> planned+45d (trashed+55d) is later than trashed+30d.
+        let later_planned = rfc(base + Duration::days(10));
+        let pb = trashed_at(&pool, "case-b", Some(&later_planned), base).await;
+
+        // Case C: no planned_start_at -> only since-trash threshold applies.
+        let pc = trashed_at(&pool, "case-c", None, base).await;
+        sqlx::query("UPDATE performances SET planned_start_at=NULL WHERE id=?1")
+            .bind(&pc.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Surviving revision pointing at Case A must be detached, never deleted.
+        let (work, text) = crate::editorial_store::create_text_with_auto_work(
+            &pool,
+            None,
+            "Surviving text",
+            "",
+            Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let _ = work;
+        let rev = crate::editorial_store::create_revision(
+            &pool,
+            &text.id,
+            "Surviving words",
+            RevisionSource::Performance,
+            Some(&pa.id),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rev.performance_id.as_deref(), Some(pa.id.as_str()));
+
+        // Event + snapshot + subscription data attached to Case C to verify cleanup.
+        let ev = crate::events::EventEnvelope {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            schema_version: 2,
+            seq: 5,
+            t_ms: 10,
+            client_ts_ms: None,
+            client_seq: None,
+            kind: crate::events::EventKind::CursorMove,
+            payload: crate::events::EventPayload::CursorMove { pos: 0 },
+        };
+        crate::events::store::append_event(&pool, &pc.log_id, &ev)
+            .await
+            .unwrap();
+        crate::events::store::save_snapshot(&pool, &pc.log_id, 5, 10, "")
+            .await
+            .unwrap();
+
+        // t = trashed_at + 30d exactly: nothing purged (strictly after later threshold).
+        let t_30_exact = base + Duration::days(30);
+        assert!(
+            purge_expired_trashed_performances_at(&pool, t_30_exact)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // t = trashed_at + 30d + 1s: Case A and Case C purged; Case B still retained.
+        let t_30_plus = t_30_exact + Duration::seconds(1);
+        let mut purged = purge_expired_trashed_performances_at(&pool, t_30_plus)
+            .await
+            .unwrap();
+        purged.sort();
+        let mut expected = vec![pa.id.clone(), pc.id.clone()];
+        expected.sort();
+        assert_eq!(purged, expected);
+
+        // Revision survived with performance_id detached; events/snapshots removed.
+        let rev_after = crate::editorial_store::get_revision(&pool, &rev.id)
+            .await
+            .unwrap()
+            .expect("surviving revision must never be deleted by purge");
+        assert_eq!(rev_after.performance_id, None);
+        assert_eq!(rev_after.content_text, "Surviving words");
+        let ev_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM event_log_events WHERE log_id=?1")
+                .bind(&pc.log_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ev_count, 0);
+        let snap_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM performance_snapshots WHERE log_id=?1")
+                .bind(&pc.log_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(snap_count, 0);
+
+        // Case B: planned(=base+10d)+45d = base+55d. At exact threshold still kept.
+        let t_55_exact = base + Duration::days(55);
+        assert!(
+            purge_expired_trashed_performances_at(&pool, t_55_exact)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(get_performance(&pool, &pb.id).await.unwrap().is_some());
+
+        // Case D: cascade-trashed child (trashed_by_parent_id IS NOT NULL) is never
+        // auto-purged by the per-performance retention job.
+        let child = trashed_at(&pool, "case-d-child", None, base - Duration::days(500)).await;
+        sqlx::query("UPDATE performances SET trashed_by_parent_id='parent-text-id' WHERE id=?1")
+            .bind(&child.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let t_55_plus = t_55_exact + Duration::seconds(1);
+        let purged2 = purge_expired_trashed_performances_at(&pool, t_55_plus)
+            .await
+            .unwrap();
+        assert_eq!(purged2, vec![pb.id.clone()]);
+        assert!(get_performance(&pool, &child.id).await.unwrap().is_some());
     }
 }

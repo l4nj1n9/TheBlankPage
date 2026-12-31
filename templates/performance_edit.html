@@ -33,6 +33,10 @@
   {% if status == "scheduled" || status == "draft" %}
   <form method="post" action="/author/performances/{{ performance_id }}/trash" style="margin-top:1rem" class="form-stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    {% if status == "scheduled" %}
+    <p class="notice" style="color:#8a2d2d;">People may already have been informed about this scheduled performance (public page, calendar, RSS or notifications). Moving it to the trash removes it from all public presentation.</p>
+    <label><input type="checkbox" name="confirm_informed" value="true" required /> I understand that people may already have been informed about this scheduled performance.</label>
+    {% endif %}
     <button type="submit" class="btn-secondary">Move to trash</button>
   </form>
   {% endif %}
@@ -113,9 +117,13 @@
       <button type="submit" class="btn-secondary">Cancel performance</button>
     </div>
   </form>
-  <form method="post" action="/author/performances/{{ performance_id }}/trash" style="margin-top:.75rem;">
+  <form method="post" action="/author/performances/{{ performance_id }}/trash" style="margin-top:.75rem;" class="form-stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn-secondary">Move to trash</button>
+    {% if status == "scheduled" %}
+    <p class="notice" style="color:#8a2d2d;">People may already have been informed about this scheduled performance (public page, calendar, RSS or notifications). Moving it to the trash removes it from all public presentation.</p>
+    <label><input type="checkbox" name="confirm_informed" value="true" required /> I understand that people may already have been informed about this scheduled performance.</label>
+    {% endif %}
+    <div><button type="submit" class="btn-secondary">Move to trash</button></div>
   </form>
   {% endif %}
 </section>

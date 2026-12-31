@@ -49,8 +49,26 @@ async fn main() {
     let tick_config = config.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        // Run trash retention maintenance at startup and roughly once per hour (v1 §9.3).
+        let mut last_retention_purge = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(3600))
+            .unwrap_or_else(std::time::Instant::now);
         loop {
             interval.tick().await;
+            if last_retention_purge.elapsed() >= std::time::Duration::from_secs(3600) {
+                last_retention_purge = std::time::Instant::now();
+                match the_blank_page::performance_store::purge_expired_trashed_performances(
+                    &tick_pool,
+                )
+                .await
+                {
+                    Ok(purged) if !purged.is_empty() => {
+                        tracing::info!(count = purged.len(), "purged expired trashed performances");
+                    }
+                    Ok(_) => {}
+                    Err(err) => tracing::error!(%err, "trash retention purge failed"),
+                }
+            }
             if let Err(err) =
                 the_blank_page::rate_limit::prune(&tick_pool, std::time::Duration::from_secs(3600))
                     .await

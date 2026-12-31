@@ -4649,6 +4649,225 @@ mod tests {
         ));
     }
     #[tokio::test]
+    async fn scheduled_trash_requires_confirmation_and_retention_settings_save() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = "csrf-trash-token";
+
+        let mk = |title: &str, scheduled: bool| crate::performance::CreatePerformanceInput {
+            title: title.into(),
+            description: None,
+            planned_start_at: Some("2027-09-01T10:00:00Z".into()),
+            planned_duration_minutes: Some(30),
+            target_kind: None,
+            target_value: None,
+            published: Some(true),
+            visibility: Some(crate::editorial::Visibility::Public),
+            start_at_time: None,
+            end_at_scheduled_time: None,
+            show_spectator_count: None,
+            scheduled: Some(scheduled),
+            text_id: None,
+        };
+        let sched = crate::performance_store::create_performance(&state.db, mk("Sched", true))
+            .await
+            .unwrap();
+        assert_eq!(
+            sched.status,
+            crate::performance::PerformanceStatus::Scheduled
+        );
+        let draft = crate::performance_store::create_performance(&state.db, mk("Draft", false))
+            .await
+            .unwrap();
+        assert_eq!(draft.status, crate::performance::PerformanceStatus::Draft);
+
+        // Scheduled edit page shows the explicit confirmation checkbox and warning.
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/author/performances/{}/edit", sched.id))
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("name=\"confirm_informed\""), "{html}");
+        assert!(
+            html.contains("people may already have been informed"),
+            "{html}"
+        );
+
+        // POST without confirmation -> 400 and performance stays scheduled.
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/trash", sched.id))
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let msg = body_text(res).await;
+        assert!(msg.contains("informed"), "{msg}");
+        assert_eq!(
+            crate::performance_store::get_performance(&state.db, &sched.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::performance::PerformanceStatus::Scheduled
+        );
+
+        // Draft does NOT require informed-confirmation (no audience informed yet).
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/trash", draft.id))
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!("csrf_token={csrf}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::performance_store::get_performance(&state.db, &draft.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::performance::PerformanceStatus::Trashed
+        );
+
+        // Scheduled WITH confirmation -> trashed.
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/author/performances/{}/trash", sched.id))
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(format!(
+                        "csrf_token={csrf}&confirm_informed=true"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::performance_store::get_performance(&state.db, &sched.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::performance::PerformanceStatus::Trashed
+        );
+
+        // Settings form: valid retention values persist (including 0).
+        let settings_body = |extra: &str| {
+            format!(
+                "csrf_token={csrf}&username=alice&email=a%40b.c&public_name=Alice&site_name=Site&time_format=iso&timezone=UTC&smtp_host=&smtp_port=587&smtp_username=&smtp_password=&smtp_from=&smtp_tls=starttls{extra}"
+            )
+        };
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/author/settings")
+                    .header("host", "127.0.0.1")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                    .body(Body::from(settings_body(
+                        "&trash_retention_days=12&trash_planned_retention_days=60",
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::performance_store::load_trash_retention_days(&state.db)
+                .await
+                .unwrap(),
+            (12, 60)
+        );
+
+        // Settings page displays saved values.
+        let res = test_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/author/settings")
+                    .header("cookie", format!("tbp_author={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("value=\"12\""), "{html}");
+        assert!(html.contains("value=\"60\""), "{html}");
+
+        // Invalid retention values rejected and do not overwrite stored settings.
+        for bad in [
+            "trash_retention_days=-1",
+            "trash_planned_retention_days=3651",
+            "trash_retention_days=abc",
+        ] {
+            let res = test_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/author/settings")
+                        .header("host", "127.0.0.1")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+                        .body(Body::from(settings_body(&format!("&{bad}"))))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            let loc = res
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(loc.contains("err=retention"), "{loc}");
+        }
+        assert_eq!(
+            crate::performance_store::load_trash_retention_days(&state.db)
+                .await
+                .unwrap(),
+            (12, 60)
+        );
+    }
+
+    #[tokio::test]
     async fn past_performance_independent_visibility_routes_and_four_combinations() {
         let state = test_state().await;
         crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
