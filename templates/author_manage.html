@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "author_nav.html" %}
+
+<section class="hero manage-panel" data-target-type="{{ target_kind }}">
+  <p class="eyebrow">Performance management</p>
+  <h1>{{ title }}</h1>
+  <p class="lede">Status: <strong id="manage-status">{{ status }}</strong>{% if status != "trashed" %} · Public visibility: <strong>{{ visibility }}</strong>{% endif %}</p>
+
+  <dl class="status-grid">
+    <div class="status-card">
+      <dt>Planned start</dt>
+      <dd>{% if planned_start_at != "" %}{{ planned_start_at }}{% else %}Not scheduled{% endif %}</dd>
+    </div>
+    <div class="status-card">
+      <dt>Actual start</dt>
+      <dd>{% if actual_started_at != "" %}{{ actual_started_at }}{% else %}—{% endif %}</dd>
+    </div>
+    <div class="status-card">
+      <dt>Actual end</dt>
+      <dd>{% if actual_ended_at != "" %}{{ actual_ended_at }}{% else %}—{% endif %}</dd>
+    </div>
+    <div class="status-card">
+      <dt>Target</dt>
+      <dd>{{ target_label }}</dd>
+    </div>
+  </dl>
+
+  {% if cancel_message != "" %}
+  <p class="cancel-message"><strong>Cancellation note:</strong> {{ cancel_message }}</p>
+  {% endif %}
+
+  {% if status == "completed" %}
+  <section aria-label="Past performance visibility controls" class="status-card" style="margin:1rem 0;padding:1rem;">
+    <h2 style="margin-top:0;font-size:1.15rem;">Past performance visibility (independent controls)</h2>
+    <p class="muted">Final text and public replay are controlled independently: unpublishing the final text does not disable replay, and disabling replay does not unpublish the final text. Trashing or unpublishing the performance itself hides it from anonymous visitors.</p>
+    <p>Final text publicly readable: <strong>{% if final_text_published %}yes{% else %}no{% endif %}</strong></p>
+    <form method="post" action="/author/performances/{{ performance_id }}/final-text-visibility" style="display:inline;margin-right:1rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="enabled" value="{% if final_text_published %}false{% else %}true{% endif %}" />
+      <input type="hidden" name="redirect_to" value="/author/performances/{{ performance_id }}" />
+      <button type="submit">{% if final_text_published %}Unpublish final text{% else %}Publish final text{% endif %}</button>
+    </form>
+    <p>Public replay: <strong>{% if replay_public %}enabled{% else %}disabled{% endif %}</strong></p>
+    <form method="post" action="/author/performances/{{ performance_id }}/replay-visibility" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" name="enabled" value="{% if replay_public %}false{% else %}true{% endif %}" />
+      <input type="hidden" name="redirect_to" value="/author/performances/{{ performance_id }}" />
+      <button type="submit">{% if replay_public %}Disable public replay{% else %}Enable public replay{% endif %}</button>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if status == "trashed" %}
+  <section aria-label="Trash actions" class="status-card" style="margin:1rem 0;padding:1rem;">
+    <h2 style="margin-top:0;font-size:1.15rem;">In trash</h2>
+    {% if trashed_at != "" %}<p class="muted">Moved to trash: {{ trashed_at }}</p>{% endif %}
+    {% if parent_trashed %}
+    <p class="muted">Restore its text first</p>
+    {% else %}
+    <form method="post" action="/author/performances/{{ performance_id }}/restore" style="display:inline;margin-right:0.75rem;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit">Restore</button>
+    </form>
+    <form method="post" action="/author/performances/{{ performance_id }}/purge" class="confirm-form" data-confirm="Delete this performance permanently? This cannot be undone. Surviving revisions keep their content." style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit">Delete permanently</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <div class="editor-actions">
+    {% if status != "trashed" %}
+      {% if published %}
+      <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish performance</button></form>
+      {% else %}
+      <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Publish performance</button></form>
+      {% endif %}
+      <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Move to trash</button></form>
+    {% endif %}
+  </div>
+
+  <nav aria-label="Related pages" class="editor-actions">
+    <a class="muted" href="/replay?log_id={{ log_id }}">Open replay</a>
+    {% if status != "trashed" %}
+    <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
+    <a class="muted" href="/performances/{{ performance_id }}/text">Text page</a>
+    <a class="muted" href="/author/performances/{{ performance_id }}/edit">Edit</a>
+    {% else %}
+    <a class="muted" href="/author/trash">Back to trash</a>
+    {% endif %}
+    {% if text_id != "" %}<a class="muted" href="/author/texts/{{ text_id }}">Linked text</a>{% endif %}
+  </nav>
+</section>
+<script>
+document.querySelectorAll('form.confirm-form[data-confirm]').forEach(function (f) {
+  f.addEventListener('submit', function (e) {
+    if (!confirm(f.getAttribute('data-confirm'))) e.preventDefault();
+  });
+});
+</script>
+{% endblock %}

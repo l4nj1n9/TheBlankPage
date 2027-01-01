@@ -409,22 +409,18 @@ pub async fn home(
     }
 }
 
-#[derive(Template)]
-#[template(path = "author.html")]
-struct AuthorTemplate;
-
+/// Legacy `/author/editor` route retired (v1 §10): never serves a shared
+/// `log_id='live'` scratch editor. Redirects to the currently active live
+/// performance screen, or to the author dashboard when nothing is live.
 pub async fn author(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
     }
-    let template = AuthorTemplate;
-    match template.render() {
-        Ok(html) => Html(html).into_response(),
-        Err(err) => {
-            tracing::error!(%err, "template render error");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let target = match performance_store::get_active_performance(&state.db).await {
+        Ok(Some(p)) => format!("/author/performances/{}", p.id),
+        _ => "/author".to_string(),
+    };
+    axum::response::Redirect::to(&target).into_response()
 }
 
 #[derive(Template)]

@@ -322,22 +322,47 @@ pub async fn create_performance(
     }
 }
 
+/// Immersive live authoring page (v1 §§10–14): draft, scheduled and active sessions.
 #[derive(Template)]
 #[template(path = "author_performance.html")]
 struct AuthorPerformanceTemplate {
     performance_id: String,
     title: String,
     status: String,
-    published: String,
     log_id: String,
-    text_id: String,
     target_kind: String,
     target_value: String,
     planned_start_at: String,
-    end_at_scheduled_time: String,
-    show_spectator_count: String,
+    planned_duration_seconds: String,
+    end_at_scheduled_time: bool,
+    show_spectator_count: bool,
+    actual_started_at: String,
+    server_now_ms: i64,
+    csrf_token: String,
+}
+
+/// Management page for non-live sessions (completed, cancelled, trashed).
+#[derive(Template)]
+#[template(path = "author_manage.html")]
+struct AuthorManageTemplate {
+    title: String,
+    show_repo_link: bool,
+    performance_id: String,
+    status: String,
+    log_id: String,
+    text_id: String,
+    target_kind: String,
+    target_label: String,
+    planned_start_at: String,
+    actual_started_at: String,
+    actual_ended_at: String,
+    trashed_at: String,
+    visibility: String,
+    published: bool,
     final_text_published: bool,
     replay_public: bool,
+    parent_trashed: bool,
+    cancel_message: String,
     csrf_token: String,
 }
 
@@ -354,50 +379,110 @@ pub async fn author_performance_page(
         Ok(None) => return (StatusCode::NOT_FOUND, "not found").into_response(),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let tpl = AuthorPerformanceTemplate {
-        performance_id: perf.id,
-        title: perf.title,
-        status: perf.status.as_str().to_string(),
-        published: if perf.published {
-            "yes".into()
-        } else {
-            "no".into()
-        },
-        log_id: perf.log_id,
-        text_id: perf.text_id.unwrap_or_default(),
-        target_kind: perf
-            .target_kind
-            .map(|t| t.as_str().to_string())
-            .unwrap_or_default(),
-        target_value: perf.target_value.map(|v| v.to_string()).unwrap_or_default(),
-        planned_start_at: perf.planned_start_at.unwrap_or_default(),
-        end_at_scheduled_time: if perf.end_at_scheduled_time {
-            "true".into()
-        } else {
-            "false".into()
-        },
-        show_spectator_count: if perf.show_spectator_count {
-            "true".into()
-        } else {
-            "false".into()
-        },
-        final_text_published: perf.final_text_published,
-        replay_public: perf.replay_public,
-        csrf_token: crate::auth::csrf_from_cookie(&headers)
-            .unwrap_or_else(crate::auth::generate_csrf_token),
-    };
+    let csrf_token =
+        crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
     let mut h = axum::http::HeaderMap::new();
     h.insert(
         axum::http::header::SET_COOKIE,
-        crate::auth::csrf_cookie(&tpl.csrf_token, state.config.cookie_secure)
+        crate::auth::csrf_cookie(&csrf_token, state.config.cookie_secure)
             .parse()
             .unwrap(),
     );
-    (
-        h,
-        Html(tpl.render().unwrap_or_else(|_| "template error".into())),
-    )
-        .into_response()
+
+    let status_str = perf.status.as_str().to_string();
+    let target_kind = perf
+        .target_kind
+        .map(|t| t.as_str().to_string())
+        .unwrap_or_default();
+    let target_value_str = perf.target_value.map(|v| v.to_string()).unwrap_or_default();
+
+    match perf.status {
+        crate::performance::PerformanceStatus::Draft
+        | crate::performance::PerformanceStatus::Scheduled
+        | crate::performance::PerformanceStatus::Active => {
+            let server_now_ms =
+                (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+            let tpl = AuthorPerformanceTemplate {
+                performance_id: perf.id,
+                title: perf.title,
+                status: status_str,
+                log_id: perf.log_id,
+                target_kind,
+                target_value: target_value_str,
+                planned_start_at: perf.planned_start_at.unwrap_or_default(),
+                planned_duration_seconds: perf
+                    .planned_duration_seconds
+                    .map(|d| d.to_string())
+                    .unwrap_or_default(),
+                end_at_scheduled_time: perf.end_at_scheduled_time,
+                show_spectator_count: perf.show_spectator_count,
+                actual_started_at: perf.actual_started_at.unwrap_or_default(),
+                server_now_ms,
+                csrf_token,
+            };
+            match tpl.render() {
+                Ok(html) => (h, Html(html)).into_response(),
+                Err(e) => {
+                    tracing::error!(%e, "author_performance template render error");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "template error").into_response()
+                }
+            }
+        }
+        _ => {
+            let target_label = if target_kind.is_empty() || target_value_str.is_empty() {
+                "None".to_string()
+            } else if target_kind == "words" {
+                format!("{target_value_str} words")
+            } else {
+                format!("{target_value_str} characters (no spaces)")
+            };
+            let show_repo_link = crate::routes::settings::show_repo_link(&state.db).await;
+            let tpl = AuthorManageTemplate {
+                title: perf.title,
+                show_repo_link,
+                performance_id: perf.id,
+                status: status_str,
+                log_id: perf.log_id,
+                text_id: perf.text_id.unwrap_or_default(),
+                target_kind,
+                target_label,
+                planned_start_at: perf.planned_start_at.unwrap_or_default(),
+                actual_started_at: perf.actual_started_at.unwrap_or_default(),
+                actual_ended_at: perf.actual_ended_at.unwrap_or_default(),
+                trashed_at: perf.trashed_at.unwrap_or_default(),
+                visibility: perf.visibility,
+                published: perf.published,
+                final_text_published: perf.final_text_published,
+                replay_public: perf.replay_public,
+                parent_trashed: perf.trashed_by_parent_id.is_some(),
+                cancel_message: perf.cancel_message.unwrap_or_default(),
+                csrf_token,
+            };
+            match tpl.render() {
+                Ok(html) => (h, Html(html)).into_response(),
+                Err(e) => {
+                    tracing::error!(%e, "author_manage template render error");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "template error").into_response()
+                }
+            }
+        }
+    }
+}
+
+/// Browser fetch calls from the live screen request JSON so they can transition
+/// in place without a full page reload; regular form posts keep 303 redirects.
+fn wants_json(headers: &HeaderMap) -> bool {
+    let accept_json = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("application/json"))
+        .unwrap_or(false);
+    let fetch_header = headers
+        .get("x-requested-with")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("fetch"))
+        .unwrap_or(false);
+    accept_json || fetch_header
 }
 
 #[derive(Deserialize)]
@@ -427,7 +512,19 @@ pub async fn start_performance(
             )
             .await;
             notify_live_start(&state, &headers, &started).await;
-            Redirect::to(&format!("/author/performances/{id}")).into_response()
+            if wants_json(&headers) {
+                axum::Json(serde_json::json!({
+                    "id": &started.id,
+                    "status": started.status.as_str(),
+                    "log_id": &started.log_id,
+                    "actual_started_at": &started.actual_started_at,
+                    "planned_start_at": &started.planned_start_at,
+                    "planned_duration_seconds": &started.planned_duration_seconds,
+                }))
+                .into_response()
+            } else {
+                Redirect::to(&format!("/author/performances/{id}")).into_response()
+            }
         }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
@@ -566,7 +663,19 @@ pub async fn end_performance(
                 crate::events::EventKind::EditorEnd,
             )
             .await;
-            Redirect::to(&format!("/author/performances/{id}")).into_response()
+            if wants_json(&headers) {
+                axum::Json(serde_json::json!({
+                    "id": &ended.id,
+                    "status": ended.status.as_str(),
+                    "log_id": &ended.log_id,
+                    "actual_started_at": &ended.actual_started_at,
+                    "actual_ended_at": &ended.actual_ended_at,
+                    "final_text": &ended.final_text,
+                }))
+                .into_response()
+            } else {
+                Redirect::to(&format!("/author/performances/{id}")).into_response()
+            }
         }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }

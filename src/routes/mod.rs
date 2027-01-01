@@ -8164,4 +8164,739 @@ mod tests {
             "expected schedule link on text page"
         );
     }
+
+    // ---------------------------------------------------------------------
+    // E14 — Native immersive live authoring screen + management page
+    // ---------------------------------------------------------------------
+
+    async fn e14_author(state: &AppState) -> String {
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap()
+    }
+
+    async fn e14_mk_perf(
+        state: &AppState,
+        title: &str,
+        kind: Option<crate::performance::TargetKind>,
+        val: Option<i64>,
+        scheduled: bool,
+        published: bool,
+        text_id: Option<String>,
+    ) -> crate::performance::Performance {
+        crate::performance_store::create_performance(
+            &state.db,
+            crate::performance::CreatePerformanceInput {
+                title: title.to_string(),
+                description: None,
+                planned_start_at: if scheduled {
+                    Some("2099-01-01T20:00:00Z".into())
+                } else {
+                    None
+                },
+                planned_duration_minutes: if scheduled { Some(30) } else { None },
+                target_kind: kind,
+                target_value: val,
+                published: Some(published),
+                visibility: Some(if published {
+                    crate::editorial::Visibility::Public
+                } else {
+                    crate::editorial::Visibility::Private
+                }),
+                start_at_time: Some(false),
+                end_at_scheduled_time: Some(false),
+                show_spectator_count: Some(true),
+                scheduled: Some(scheduled),
+                text_id,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    fn e14_get(uri: &str, token: &str, csrf: &str) -> Request<Body> {
+        Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("cookie", format!("tbp_author={token}; tbp_csrf={csrf}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn e14_post(
+        uri: &str,
+        body: &str,
+        token: &str,
+        csrf: &str,
+        json_headers: bool,
+    ) -> Request<Body> {
+        let mut req = form_request("POST", uri, body, Some(token), Some(csrf));
+        if json_headers {
+            req.headers_mut().insert(
+                axum::http::header::ACCEPT,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            req.headers_mut().insert(
+                "x-requested-with",
+                axum::http::HeaderValue::from_static("fetch"),
+            );
+        }
+        req
+    }
+
+    #[tokio::test]
+    async fn e14_live_page_immersive_gate_assets_and_status_dispatch() {
+        let state = test_state().await;
+        let token = e14_author(&state).await;
+        let csrf = "csrf-e14-live";
+        let app = test_router(state.clone());
+
+        let draft = e14_mk_perf(
+            &state,
+            "Immersive Draft",
+            Some(crate::performance::TargetKind::Characters),
+            Some(1200),
+            false,
+            false,
+            None,
+        )
+        .await;
+
+        // GET draft live page: immersive shell, Start gate, zero side effects.
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", draft.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("id=\"start-screen\""), "{html}");
+        assert_eq!(html.matches("id=\"start-button\"").count(), 1);
+        assert!(html.contains("id=\"end-button\""));
+        assert!(html.contains("id=\"editor-display\""));
+        assert!(html.contains("id=\"editor-input\""));
+        assert!(html.contains("id=\"completion-screen\""));
+        assert!(html.contains("data-target-type=\"characters\""));
+        assert!(html.contains("data-target-value=\"1200\""));
+        assert!(html.contains("data-performance-status=\"draft\""));
+        assert!(html.contains("data-end-mandatory=\"false\""));
+        assert!(html.contains(&format!("data-log-id=\"{}\"", draft.log_id)));
+        assert!(html.contains("<meta name=\"csrf-token\""));
+
+        let start_tag = {
+            let s = html.find("<section id=\"start-screen\"").unwrap();
+            let e = html[s..].find('>').unwrap() + s;
+            &html[s..=e]
+        };
+        assert!(!start_tag.contains("hidden"), "{start_tag}");
+
+        // Script order matches dependency chain; zero legacy chrome/bundles.
+        let i1 = html.find("/static/markdown.js").unwrap();
+        let i2 = html.find("/static/replay-engine.js").unwrap();
+        let i3 = html.find("/static/author-core.js").unwrap();
+        let i4 = html.find("/static/author.js").unwrap();
+        assert!(i1 < i2 && i2 < i3 && i3 < i4);
+        assert!(!html.contains("site-header"));
+        assert!(!html.contains("site-footer"));
+        assert!(!html.contains("author-nav"));
+        assert!(!html.contains("/static/app.css"));
+        assert!(!html.to_lowercase().contains("milkdown"));
+        assert!(
+            !html.contains(&format!(
+                "action=\"/author/performances/{}/start\"",
+                draft.id
+            )),
+            "Start must be a button gesture, never a form POST"
+        );
+
+        let after_get = crate::performance_store::get_performance(&state.db, &draft.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after_get.status,
+            crate::performance::PerformanceStatus::Draft
+        );
+
+        // Scheduled page also uses the Start gate.
+        let sched = e14_mk_perf(&state, "Scheduled Live", None, None, true, true, None).await;
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", sched.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let s_html = body_text(res).await;
+        assert!(s_html.contains("data-performance-status=\"scheduled\""));
+        assert!(s_html.contains("id=\"start-screen\""));
+
+        // Active page hides the Start gate and shows live workspace (still no auto-submit).
+        crate::performance_store::start_performance(&state.db, &draft.id)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", draft.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let active_html = body_text(res).await;
+        assert!(active_html.contains("data-performance-status=\"active\""));
+        let start_tag = {
+            let s = active_html.find("<section id=\"start-screen\"").unwrap();
+            let e = active_html[s..].find('>').unwrap() + s;
+            &active_html[s..=e]
+        };
+        assert!(start_tag.contains("hidden"), "{start_tag}");
+        let ws_tag = {
+            let s = active_html.find("<div id=\"live-workspace\"").unwrap();
+            let e = active_html[s..].find('>').unwrap() + s;
+            &active_html[s..=e]
+        };
+        assert!(!ws_tag.contains("hidden"), "{ws_tag}");
+
+        // Completed status switches to management page.
+        crate::performance_store::end_performance(&state.db, &draft.id)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", draft.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let c_html = body_text(res).await;
+        assert!(c_html.contains("id=\"manage-status\""));
+        assert!(c_html.contains(&format!(
+            "action=\"/author/performances/{}/final-text-visibility\"",
+            draft.id
+        )));
+        assert!(c_html.contains(&format!(
+            "action=\"/author/performances/{}/replay-visibility\"",
+            draft.id
+        )));
+        assert!(!c_html.contains("id=\"start-button\""));
+        assert!(!c_html.contains("id=\"editor-input\""));
+    }
+
+    #[tokio::test]
+    async fn e14_start_end_json_negotiation_conflicts_and_legacy_redirect() {
+        let state = test_state().await;
+        let token = e14_author(&state).await;
+        let csrf = "csrf-e14-lifecycle";
+        let app = test_router(state.clone());
+
+        // Unauthenticated /author/editor redirects away without rendering an editor.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/author/editor")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(res.status().is_redirection());
+        assert!(
+            res.headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("/login")
+        );
+
+        // Authenticated with nothing active -> /author dashboard.
+        let res = app
+            .clone()
+            .oneshot(e14_get("/author/editor", &token, csrf))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers().get("location").unwrap(), "/author");
+
+        let p1 = e14_mk_perf(&state, "First", None, None, false, false, None).await;
+        let p2 = e14_mk_perf(&state, "Second", None, None, false, false, None).await;
+        let p3 = e14_mk_perf(&state, "Third", None, None, false, false, None).await;
+
+        // JSON start on draft p1.
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/start", p1.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert_eq!(j["status"], "active");
+        assert_eq!(j["log_id"], p1.log_id);
+        assert!(j["actual_started_at"].is_string());
+
+        // Starting already-active p1 -> 400; starting p2 while p1 active -> 400.
+        for pid in [&p1.id, &p2.id] {
+            let res = app
+                .clone()
+                .oneshot(e14_post(
+                    &format!("/author/performances/{pid}/start"),
+                    &format!("csrf_token={csrf}"),
+                    &token,
+                    csrf,
+                    true,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        }
+
+        // Legacy /author/editor now redirects to the active performance screen.
+        let res = app
+            .clone()
+            .oneshot(e14_get("/author/editor", &token, csrf))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            format!("/author/performances/{}", p1.id)
+        );
+
+        // JSON end on p1.
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/end", p1.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert_eq!(j["status"], "completed");
+        assert!(j["actual_ended_at"].is_string());
+        assert!(j["final_text"].is_string());
+
+        // Starting a completed performance -> 400.
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/start", p1.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Regular form posts (no JSON negotiation) still get 303 redirects.
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/start", p2.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").unwrap().to_str().unwrap(),
+            format!("/author/performances/{}", p2.id)
+        );
+
+        // Bad CSRF rejected with 403 on p3.
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/start", p3.id),
+                "csrf_token=wrong-token",
+                &token,
+                csrf,
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn e14_manage_page_flags_independence_and_trash_parent_rules() {
+        let state = test_state().await;
+        let token = e14_author(&state).await;
+        let csrf = "csrf-e14-manage";
+        let app = test_router(state.clone());
+
+        // Completed performance: independent final-text & replay toggles.
+        let pc = e14_mk_perf(&state, "Completed", None, None, false, false, None).await;
+        crate::performance_store::start_performance(&state.db, &pc.id)
+            .await
+            .unwrap();
+        crate::performance_store::end_performance(&state.db, &pc.id)
+            .await
+            .unwrap();
+        let flags = crate::performance_store::get_performance(&state.db, &pc.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(flags.final_text_published && flags.replay_public);
+
+        for (route, field, want_ft, want_rp) in [
+            ("final-text-visibility", "enabled=false", false, true),
+            ("replay-visibility", "enabled=false", false, false),
+            ("replay-visibility", "enabled=true", false, true),
+            ("final-text-visibility", "enabled=true", true, true),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(e14_post(
+                    &format!("/author/performances/{}/{}", pc.id, route),
+                    &format!("csrf_token={csrf}&{field}&redirect_to=https://evil.example/phish"),
+                    &token,
+                    csrf,
+                    false,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                res.headers().get("location").unwrap().to_str().unwrap(),
+                format!("/author/performances/{}", pc.id),
+                "external redirect_to must be rejected"
+            );
+            let p = crate::performance_store::get_performance(&state.db, &pc.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(p.final_text_published, want_ft, "{route} {field}");
+            assert_eq!(p.replay_public, want_rp, "{route} {field}");
+        }
+
+        // Non-completed performance refuses completed-only flag setters (400).
+        let pd = e14_mk_perf(&state, "Draft flags", None, None, false, false, None).await;
+        for route in ["final-text-visibility", "replay-visibility"] {
+            let res = app
+                .clone()
+                .oneshot(e14_post(
+                    &format!("/author/performances/{}/{}", pd.id, route),
+                    &format!("csrf_token={csrf}&enabled=true"),
+                    &token,
+                    csrf,
+                    false,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        }
+
+        // Cancelled performance manage page: status, note, trash/publish, no Start.
+        let pcanc = e14_mk_perf(&state, "Cancelled Perf", None, None, false, true, None).await;
+        crate::performance_store::cancel_performance(
+            &state.db,
+            &pcanc.id,
+            Some("Technical issue".into()),
+        )
+        .await
+        .unwrap();
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", pcanc.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("Technical issue"));
+        assert!(html.contains("cancelled"));
+        assert!(!html.contains("id=\"start-button\""));
+        assert!(!html.contains("final-text-visibility\""));
+
+        // Independently trashed: individual Restore + Purge offered.
+        let pt = e14_mk_perf(&state, "Independent Trash", None, None, false, false, None).await;
+        crate::performance_store::trash_performance(&state.db, &pt.id)
+            .await
+            .unwrap();
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", pt.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains(&format!("/author/performances/{}/restore", pt.id)));
+        assert!(html.contains(&format!("/author/performances/{}/purge", pt.id)));
+        assert!(!html.contains("Restore its text first"));
+
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/performances/{}/restore", pt.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::performance_store::get_performance(&state.db, &pt.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::performance::PerformanceStatus::Draft
+        );
+
+        // Cascade-trashed via parent text: "Restore its text first", no restore/purge forms.
+        let (_work, text) = crate::editorial_store::create_text_with_auto_work(
+            &state.db,
+            None,
+            "Parent Text E14",
+            "",
+            crate::editorial::Visibility::Public,
+        )
+        .await
+        .unwrap();
+        let pp = e14_mk_perf(
+            &state,
+            "Cascade Trash",
+            None,
+            None,
+            false,
+            true,
+            Some(text.id.clone()),
+        )
+        .await;
+        let res = app
+            .clone()
+            .oneshot(e14_post(
+                &format!("/author/texts/{}/trash", text.id),
+                &format!("csrf_token={csrf}"),
+                &token,
+                csrf,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let pp_db = crate::performance_store::get_performance(&state.db, &pp.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pp_db.status, crate::performance::PerformanceStatus::Trashed);
+        assert!(pp_db.trashed_by_parent_id.is_some());
+
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}", pp.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains("Restore its text first"));
+        assert!(!html.contains(&format!(
+            "action=\"/author/performances/{}/restore\"",
+            pp.id
+        )));
+        assert!(!html.contains(&format!("action=\"/author/performances/{}/purge\"", pp.id)));
+
+        // Trashed performance edit page stays 404.
+        let res = app
+            .clone()
+            .oneshot(e14_get(
+                &format!("/author/performances/{}/edit", pp.id),
+                &token,
+                csrf,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn e14_recv_until<'a>(
+        ws: &'a mut ws_harness::WsClient,
+        pred: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        for _ in 0..40 {
+            let msg = ws.recv_json_timeout().await;
+            if pred(&msg) {
+                return msg;
+            }
+        }
+        panic!("expected WS message not received after 40 frames");
+    }
+
+    #[tokio::test]
+    async fn e14_ws_author_hello_ack_client_seq_reject_and_spectator_fanout() {
+        let state = ws_harness::test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+
+        let perf = e14_mk_perf(&state, "WS Live E14", None, None, false, true, None).await;
+        crate::performance_store::start_performance(&state.db, &perf.id)
+            .await
+            .unwrap();
+        let port = ws_harness::spawn_server(state.clone()).await;
+        let cookie = format!("tbp_author={token}");
+
+        // Author connects and says hello.
+        let mut author = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        author
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        let ack = e14_recv_until(&mut author, |m| m["type"] == "hello_ack").await;
+        assert_eq!(ack["last_seq"], 0); // seq 0 is editor_start
+        assert!(ack["last_client_seq"].is_null());
+
+        // Valid text_insert with client_seq=1 -> ack carrying client_seq and seq=1.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"ev-a1","client_seq":1,"client_ts_ms":10,"payload":{"type":"text_insert","pos":0,"text":"h"}}"#,
+            )
+            .await;
+        let a1 = e14_recv_until(&mut author, |m| m["type"] == "ack").await;
+        assert_eq!(a1["client_seq"], 1);
+        assert_eq!(a1["seq"], 1);
+
+        // Anonymous spectator catches up and receives seq 0 and seq 1.
+        let mut spec = ws_harness::WsClient::connect(port, &perf.log_id, None).await;
+        spec.send_text(r#"{"type":"hello","role":"spectator","last_seq":-1}"#)
+            .await;
+        let ev1 = e14_recv_until(&mut spec, |m| {
+            m["type"] == "event" && m["event"]["seq"] == 1
+        })
+        .await;
+        assert_eq!(ev1["event"]["payload"]["text"], "h");
+
+        // Invalid text_insert (empty text) with client_seq=2 -> correlated error, never persisted.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"ev-bad","client_seq":2,"client_ts_ms":20,"payload":{"type":"text_insert","pos":1,"text":""}}"#,
+            )
+            .await;
+        let err = e14_recv_until(&mut author, |m| m["type"] == "error").await;
+        assert_eq!(err["client_seq"], 2);
+        assert_eq!(err["event_id"], "ev-bad");
+        assert!(err["message"].as_str().unwrap().len() > 0);
+
+        let persisted = crate::events::store::read_events_from(&state.db, &perf.log_id, 0)
+            .await
+            .unwrap();
+        assert_eq!(persisted.len(), 2, "rejected event must not be persisted");
+
+        // Spectator sees no event for rejected insert.
+        for _ in 0..4 {
+            if let Some(m) = spec
+                .try_recv_json(std::time::Duration::from_millis(60))
+                .await
+            {
+                assert!(m["type"] != "event", "unexpected event on spectator: {m}");
+            }
+        }
+
+        // Second hello on an already-registered author socket -> "already connected" error.
+        author
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        let dup = e14_recv_until(&mut author, |m| m["type"] == "error").await;
+        assert_eq!(dup["message"], "already connected");
+
+        // Rejected client_seq=2 did not advance server last_client_seq: next valid seq is 2.
+        author
+            .send_text(
+                r#"{"type":"author_event","event_id":"ev-a2","client_seq":2,"client_ts_ms":30,"payload":{"type":"text_insert","pos":1,"text":"i"}}"#,
+            )
+            .await;
+        let a2 = e14_recv_until(&mut author, |m| m["type"] == "ack").await;
+        assert_eq!(a2["client_seq"], 2);
+        assert_eq!(a2["seq"], 2);
+
+        // Author socket receives acks only (never its own text events back).
+        for _ in 0..3 {
+            if let Some(m) = author
+                .try_recv_json(std::time::Duration::from_millis(50))
+                .await
+            {
+                assert_ne!(
+                    m["type"], "event",
+                    "author must not receive broadcast events: {m}"
+                );
+            }
+        }
+
+        // Spectator receives the live event.
+        let ev2 = e14_recv_until(&mut spec, |m| {
+            m["type"] == "event" && m["event"]["seq"] == 2
+        })
+        .await;
+        assert_eq!(ev2["event"]["payload"]["text"], "i");
+        assert_eq!(ev2["event"]["client_seq"], 2);
+
+        // Author reconnect: hello_ack exposes last_client_seq + last_seq for resync.
+        author.close().await;
+        let mut author2 = ws_harness::WsClient::connect(port, &perf.log_id, Some(&cookie)).await;
+        author2
+            .send_text(r#"{"type":"hello","role":"author"}"#)
+            .await;
+        let ack2 = e14_recv_until(&mut author2, |m| m["type"] == "hello_ack").await;
+        assert_eq!(ack2["last_client_seq"], 2);
+        assert_eq!(ack2["last_seq"], 2);
+
+        author2.close().await;
+        spec.close().await;
+    }
 }

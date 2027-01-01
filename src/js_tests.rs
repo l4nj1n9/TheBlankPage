@@ -675,3 +675,777 @@ fn js_offset_mapping_matches_rust_and_render_ops_preserve_text() {
         let _ = counts(text);
     }
 }
+
+fn rust_state_from_json(v: &Value) -> DocumentState {
+    let mut st = DocumentState::new();
+    st.text = v["text"].as_str().unwrap_or_default().to_string();
+    st.cursor = v["cursor"].as_u64().unwrap_or(0);
+    st.selection = v["selection"].as_array().and_then(|a| {
+        if a.len() == 2 {
+            Some((a[0].as_u64().unwrap(), a[1].as_u64().unwrap()))
+        } else {
+            None
+        }
+    });
+    st
+}
+
+fn apply_author_payload(st: &mut DocumentState, seq: &mut u64, pv: &Value) {
+    let payload: EventPayload = serde_json::from_value(pv.clone())
+        .unwrap_or_else(|e| panic!("payload {pv} failed EventPayload deserialization: {e}"));
+    crate::events::format::validate_payload(&payload)
+        .unwrap_or_else(|e| panic!("payload {pv} failed server validate_payload: {e}"));
+    let ev = env(*seq, *seq * 10, payload);
+    *seq += 1;
+    st.apply(&ev)
+        .unwrap_or_else(|e| panic!("Rust DocumentState::apply failed for {pv}: {e}"));
+}
+
+fn assert_trace_matches_rust(steps: &[Value], label: &str) -> DocumentState {
+    let mut st = DocumentState::new();
+    let mut seq = 0u64;
+    for (i, step) in steps.iter().enumerate() {
+        for pv in step["events"].as_array().expect("events array") {
+            apply_author_payload(&mut st, &mut seq, pv);
+        }
+        assert_eq!(
+            state_json(&st),
+            step["state"],
+            "{label} step {i} ({}) diverged from Rust DocumentState",
+            step["label"]
+        );
+    }
+    st
+}
+
+#[test]
+fn author_core_gestures_match_rust_state_and_server_validation() {
+    let mut ctx = load_ctx(&[
+        "static/markdown.js",
+        "static/replay-engine.js",
+        "static/author-core.js",
+    ]);
+
+    // Build deterministic scenario actions in Rust (UTF-16 safe by construction).
+    let mut actions: Vec<(String, Value)> = Vec::new();
+    for (i, ch) in "The quick brown fox.".chars().enumerate() {
+        actions.push((
+            format!("ascii-{i}"),
+            json!({"type": "type", "text": ch.to_string()}),
+        ));
+    }
+    for (label, t) in [
+        ("emoji-1", "🙂"),
+        ("emoji-2", "🎉"),
+        ("accent", "é"),
+        ("combining", "e\u{0301}"),
+        ("cjk", "你好"),
+        ("nbsp", "\u{00A0}"),
+        ("narrow-nbsp", "\u{202F}"),
+        ("bom-zwsp", "\u{FEFF}"),
+    ] {
+        actions.push((label.to_string(), json!({"type": "type", "text": t})));
+    }
+    actions.push((
+        "sel-forward".into(),
+        json!({"type": "selection", "anchor": 4, "head": 12}),
+    ));
+    actions.push((
+        "type-over-selection".into(),
+        json!({"type": "type", "text": "OK🙂"}),
+    ));
+    actions.push((
+        "sel-backward".into(),
+        json!({"type": "selection", "anchor": 15, "head": 5}),
+    ));
+    actions.push((
+        "type-over-backward-selection".into(),
+        json!({"type": "type", "text": "🦀"}),
+    ));
+    actions.push((
+        "sel-for-paste".into(),
+        json!({"type": "selection", "anchor": 2, "head": 9}),
+    ));
+    actions.push((
+        "paste-over-selection".into(),
+        json!({"type": "paste", "text": "Colle\u{00A0}🙂\n"}),
+    ));
+    actions.push((
+        "collapsed-paste".into(),
+        json!({"type": "paste", "text": "fin"}),
+    ));
+    // Backspace immediately after an emoji must delete both UTF-16 code units.
+    actions.push((
+        "backspace-emoji".into(),
+        json!({"type": "delete", "direction": "backward"}),
+    ));
+    actions.push((
+        "delete-forward-emoji".into(),
+        json!({"type": "delete", "direction": "forward"}),
+    ));
+    actions.push((
+        "cut-selection".into(),
+        json!({"type": "selection", "anchor": 0, "head": 4}),
+    ));
+    actions.push(("cut".into(), json!({"type": "cut"})));
+
+    // Fuzz additional 160 gestures from valid boundary offsets on a Unicode-rich pool.
+    let pool = [
+        "a", "é", "🙂", "🎉", "\n", " ", "\u{00A0}", "**", "#", "中", "ß", "🦀", "\u{202F}",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    // Generous offset pool (0..64 UTF-16 units): computeGesture clamps to valid,
+    // surrogate-safe boundaries in the current document.
+    for step in 0..160 {
+        let off = |r: &mut Rng| r.below(64) as u64;
+        let action = match rng.below(8) {
+            0 => {
+                let p = pool[rng.below(pool.len() as u64) as usize];
+                json!({"type": "type", "text": p})
+            }
+            1 => {
+                let p = pool[rng.below(pool.len() as u64) as usize];
+                json!({"type": "paste", "text": p})
+            }
+            2 => json!({"type": "delete", "direction": "backward"}),
+            3 => json!({"type": "delete", "direction": "forward"}),
+            4 | 5 => json!({"type": "selection", "anchor": off(&mut rng), "head": off(&mut rng)}),
+            6 => json!({"type": "delete", "start": off(&mut rng), "end": off(&mut rng)}),
+            _ => json!({"type": "cut"}),
+        };
+        actions.push((format!("fuzz-{step}"), action));
+    }
+
+    let actions_json =
+        serde_json::to_string(&actions.iter().map(|(_, a)| a).collect::<Vec<_>>()).unwrap();
+    let labels_json =
+        serde_json::to_string(&actions.iter().map(|(l, _)| l).collect::<Vec<_>>()).unwrap();
+
+    let out = eval_value(
+        &mut ctx,
+        &format!(
+            r#"(function() {{
+                var actions = {actions_json};
+                var labels = {labels_json};
+                var st = {{ text: '', cursor: 0, selection: null }};
+                var steps = [];
+                for (var i = 0; i < actions.length; i++) {{
+                    var g = TbpAuthorCore.computeGesture(st, actions[i]);
+                    st = g.state;
+                    steps.push({{ label: labels[i], events: g.events, state: st }});
+                }}
+                var minCases = [
+                    ['🙂', '🎉'], ['a🙂b', 'a🎉b'], ['🙂🎉', '🙂🎊'], ['', '🙂'],
+                    ['🙂', ''], ['é', 'è'], ['你好', '你好世界'], ['🙂a🎉', '🙂b🎉']
+                ];
+                var minDiffs = [];
+                for (var m = 0; m < minCases.length; m++) {{
+                    var o = minCases[m][0], n = minCases[m][1];
+                    var c = TbpAuthorCore.minimalTextChange(o, n);
+                    var rebuilt = o.slice(0, c.start) + c.text + o.slice(c.end);
+                    var okBounds = TbpAuthorCore.snapBoundaryU16(o, c.start) === c.start &&
+                                   TbpAuthorCore.snapBoundaryU16(o, c.end) === c.end &&
+                                   TbpAuthorCore.snapBoundaryU16(n, c.start) === c.start &&
+                                   TbpAuthorCore.snapBoundaryU16(n, c.start + c.text.length) === c.start + c.text.length;
+                    minDiffs.push({{ old: o, new: n, c: c, ok: rebuilt === n && okBounds }});
+                }}
+                var diffPrevs = [
+                    {{ text: 'Hello 🙂 world', cursor: 5, selection: null }},
+                    {{ text: 'ab🙂cd🎉ef', cursor: 4, selection: [2, 4] }},
+                    {{ text: 'Ligne 1\nLigne 2\u00A0x', cursor: 0, selection: null }}
+                ];
+                var inputDiffs = [];
+                for (var d = 0; d < diffPrevs.length; d++) {{
+                    var prev = diffPrevs[d];
+                    var plain = TbpMarkdown.parseModel(prev.text).plainText;
+                    var variants = [
+                        plain.slice(0, 2) + '🎉' + plain.slice(2),
+                        plain.slice(0, 1) + plain.slice(4),
+                        'X' + plain
+                    ];
+                    for (var v = 0; v < variants.length; v++) {{
+                        var nv = variants[v];
+                        var evs = TbpAuthorCore.computeInputDiff(prev, nv, 0, 0, {{ direction: 'forward' }});
+                        var endState = TbpAuthorCore.applyPayloads(prev, evs);
+                        inputDiffs.push({{ prev: prev, events: evs, expected: endState, label: 'diff-' + d + '-' + v }});
+                    }}
+                }}
+                return {{ steps: steps, minDiffs: minDiffs, inputDiffs: inputDiffs }};
+            }})()"#
+        ),
+    );
+
+    let steps = out["steps"].as_array().unwrap();
+    let final_rust = assert_trace_matches_rust(steps, "gesture");
+
+    // Verify specific semantic counts across the first 20 ASCII keystrokes.
+    let mut insert_count = 0usize;
+    let mut replace_count = 0usize;
+    let mut paste_count = 0usize;
+    for step in &steps[0..20] {
+        for ev in step["events"].as_array().unwrap() {
+            match ev["type"].as_str().unwrap() {
+                "text_insert" => {
+                    insert_count += 1;
+                    assert_eq!(
+                        ev["text"].as_str().unwrap().chars().count(),
+                        1,
+                        "each typed character must be one text_insert code point"
+                    );
+                }
+                "text_replace" => replace_count += 1,
+                "text_paste" => paste_count += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(insert_count, 20, "20 typed chars => 20 text_insert events");
+    assert_eq!(replace_count, 0, "typing must never emit text_replace");
+    assert_eq!(paste_count, 0, "typing must never emit text_paste");
+    assert_eq!(
+        steps[19]["state"]["text"].as_str().unwrap(),
+        "The quick brown fox."
+    );
+
+    let by_label = |l: &str| {
+        steps
+            .iter()
+            .find(|s| s["label"] == l)
+            .unwrap_or_else(|| panic!("missing label {l}"))
+    };
+
+    // Selection replacement by typing: selection_set -> text_delete -> text_insert.
+    let sel_type = &by_label("type-over-selection")["events"];
+    let evs = sel_type.as_array().unwrap();
+    let pos_of = |t: &str| evs.iter().position(|e| e["type"] == t);
+    let sel_i = pos_of("selection_set").expect("selection_set emitted");
+    let del_i = pos_of("text_delete").expect("text_delete emitted");
+    let ins_i = pos_of("text_insert").expect("text_insert emitted");
+    assert!(
+        sel_i < del_i && del_i < ins_i,
+        "selection_set < delete < insert: {evs:?}"
+    );
+    assert!(!evs.iter().any(|e| e["type"] == "text_replace"));
+
+    // Paste over selection: one text_paste, zero text_insert, non-empty replaced range.
+    let paste_evs = by_label("paste-over-selection")["events"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        paste_evs
+            .iter()
+            .filter(|e| e["type"] == "text_paste")
+            .count(),
+        1
+    );
+    assert_eq!(
+        paste_evs
+            .iter()
+            .filter(|e| e["type"] == "text_insert")
+            .count(),
+        0
+    );
+    let tp = paste_evs
+        .iter()
+        .find(|e| e["type"] == "text_paste")
+        .unwrap();
+    assert!(tp["start"].as_u64().unwrap() < tp["end"].as_u64().unwrap());
+
+    // Collapsed paste: single text_paste with start == end.
+    let cp_evs = by_label("collapsed-paste")["events"].as_array().unwrap();
+    assert_eq!(
+        cp_evs.iter().filter(|e| e["type"] == "text_paste").count(),
+        1
+    );
+    let cp = cp_evs.iter().find(|e| e["type"] == "text_paste").unwrap();
+    assert_eq!(cp["start"], cp["end"]);
+
+    // Emoji backspace deletes a full surrogate pair (2 UTF-16 units), never 1.
+    let emoji_del = eval_value(
+        &mut ctx,
+        r#"(function() {
+            var st = TbpAuthorCore.applyPayloads({text:'',cursor:0,selection:null}, [
+                {type:'text_insert', pos:0, text:'a🙂'},
+                {type:'cursor_move', pos:3}
+            ]);
+            var g = TbpAuthorCore.computeGesture(st, {type:'delete', direction:'backward'});
+            return g.events;
+        })()"#,
+    );
+    let mut st_e = DocumentState::new();
+    st_e.text = "a🙂".into();
+    st_e.cursor = 3;
+    let mut sq = 1000;
+    for pv in emoji_del.as_array().unwrap() {
+        apply_author_payload(&mut st_e, &mut sq, pv);
+    }
+    assert_eq!(st_e.text, "a");
+    assert_eq!(st_e.cursor, 1);
+    assert_eq!(st_e.selection, None);
+    let mut found_emoji_backspace = false;
+    for e in emoji_del.as_array().unwrap() {
+        if e["type"] == "text_delete" {
+            assert_eq!(e["end"].as_u64().unwrap() - e["start"].as_u64().unwrap(), 2);
+            found_emoji_backspace = true;
+        }
+    }
+    assert!(found_emoji_backspace);
+
+    // Forward Delete before an emoji also removes both UTF-16 code units.
+    let fwd_del = eval_value(
+        &mut ctx,
+        r#"(function() {
+            var st = { text: '🙂z', cursor: 0, selection: null };
+            return TbpAuthorCore.computeGesture(st, {type:'delete', direction:'forward'}).events;
+        })()"#,
+    );
+    let mut st_f = DocumentState::new();
+    st_f.text = "🙂z".into();
+    st_f.cursor = 0;
+    let mut sqf = 2000u64;
+    for pv in fwd_del.as_array().unwrap() {
+        apply_author_payload(&mut st_f, &mut sqf, pv);
+    }
+    assert_eq!(st_f.text, "z");
+    assert_eq!(st_f.cursor, 0);
+    assert!(final_rust.cursor <= (final_rust.text.encode_utf16().count() as u64));
+
+    // Minimal diff guarantees (including shared low surrogate 🙂 -> 🎉).
+    for md in out["minDiffs"].as_array().unwrap() {
+        assert_eq!(md["ok"], json!(true), "minimalTextChange failed for {md}");
+    }
+    let first_min = &out["minDiffs"][0]["c"];
+    assert_eq!(first_min["start"], json!(0));
+    assert_eq!(first_min["end"], json!(2));
+    assert_eq!(first_min["text"], json!("🎉"));
+
+    // computeInputDiff parity with Rust DocumentState + server validation.
+    for d in out["inputDiffs"].as_array().unwrap() {
+        let mut st = rust_state_from_json(&d["prev"]);
+        let mut seq = 5000u64;
+        for pv in d["events"].as_array().unwrap() {
+            apply_author_payload(&mut st, &mut seq, pv);
+        }
+        assert_eq!(
+            state_json(&st),
+            d["expected"],
+            "computeInputDiff parity {}",
+            d["label"]
+        );
+    }
+}
+
+#[test]
+fn author_core_selection_mapping_markdown_boundaries_and_direction() {
+    let mut ctx = load_ctx(&[
+        "static/markdown.js",
+        "static/replay-engine.js",
+        "static/author-core.js",
+    ]);
+
+    let out = eval_value(
+        &mut ctx,
+        r#"(function() {
+            var samples = [
+                'Plain text only 🙂.',
+                '# Heading **bold**\n\nA *em* paragraph with `code` and [link](https://x.y).\n\n> quote line 1\n> quote line 2\n\n- item **one**\n- item deux 🙂\n- third\n\n---\n\nEnd 🎉',
+                '**bold** and *em* and ***both*** and --- inside\nline2',
+                'a',
+                '',
+                '🙂🎉🦀'
+            ];
+            var errors = [];
+            var checked = 0;
+            function isBound(s, i) {
+                return TbpAuthorCore.snapBoundaryU16(s, i) === i;
+            }
+            for (var s = 0; s < samples.length; s++) {
+                var text = samples[s];
+                var model = TbpMarkdown.parseModel(text);
+                var plain = model.plainText;
+                var uBounds = [0, text.length];
+                for (var sg = 0; sg < model.segments.length; sg++) {
+                    uBounds.push(model.segments[sg].u0, model.segments[sg].u1);
+                }
+                uBounds = uBounds.filter(function(v, i, arr) {
+                    return arr.indexOf(v) === i && isBound(text, v);
+                }).sort(function(x, y) { return x - y; });
+                // Forward and backward selections across segment boundaries (bounded for Boa).
+                var pairs = [];
+                var stepI = Math.max(1, Math.floor(uBounds.length / 48));
+                var stepJ = Math.max(1, Math.floor(uBounds.length / 24));
+                for (var i = 0; i < uBounds.length; i += stepI) {
+                    pairs.push([uBounds[i], uBounds[i]]);
+                    for (var j = 0; j < uBounds.length; j += stepJ) {
+                        if (uBounds[i] !== uBounds[j]) pairs.push([uBounds[i], uBounds[j]]);
+                    }
+                }
+                for (var p = 0; p < pairs.length; p++) {
+                    var a = pairs[p][0], h = pairs[p][1];
+                    var sel = a === h ? null : [Math.min(a, h), Math.max(a, h)];
+                    var cursor = h;
+                    var r = TbpAuthorCore.u16SelectionToRendered(model, cursor, sel);
+                    if (!(Number.isInteger(r.start) && Number.isInteger(r.end) &&
+                          r.start >= 0 && r.end <= plain.length && r.start <= r.end &&
+                          isBound(plain, r.start) && isBound(plain, r.end))) {
+                        errors.push({kind: 'bad-rendered-bounds', s: s, a: a, h: h, r: r});
+                        continue;
+                    }
+                    var back = TbpAuthorCore.renderedSelectionToU16(text, model, r.start, r.end, r.direction);
+                    try {
+                        TbpReplayEngine.validateUtf16Offset(text, back.anchor);
+                        TbpReplayEngine.validateUtf16Offset(text, back.head);
+                    } catch (e) {
+                        errors.push({kind: 'canonical-boundary-invalid', s: s, back: back, err: String(e)});
+                        continue;
+                    }
+                    if (back.cursor !== back.head ||
+                        (back.selection === null) !== (back.anchor === back.head)) {
+                        errors.push({kind: 'anchor-head-cursor-mismatch', s: s, back: back});
+                    }
+                    if (r.direction === 'backward' && !(back.anchor > back.head)) {
+                        errors.push({kind: 'backward-direction-lost', s: s, back: back, r: r});
+                    }
+                    if (r.direction === 'forward' && !(back.anchor < back.head)) {
+                        errors.push({kind: 'forward-direction-lost', s: s, back: back, r: r});
+                    }
+                    // Fixed point: mapping back to rendered yields identical textarea selection.
+                    var r2 = TbpAuthorCore.u16SelectionToRendered(model, back.cursor, back.selection);
+                    if (r2.start !== r.start || r2.end !== r.end || r2.direction !== r.direction) {
+                        errors.push({kind: 'not-fixed-point', s: s, r1: r, back: back, r2: r2});
+                    }
+                    checked += 1;
+                }
+            }
+            return { errors: errors.slice(0, 10), errorCount: errors.length, checked: checked };
+        })()"#,
+    );
+
+    assert!(
+        out["checked"].as_u64().unwrap() > 600,
+        "expected broad mapping coverage, got {out}"
+    );
+    assert_eq!(
+        out["errorCount"],
+        json!(0),
+        "selection mapping errors (first 10): {}",
+        serde_json::to_string_pretty(&out["errors"]).unwrap()
+    );
+}
+
+#[test]
+fn author_core_undo_redo_parity_and_selection_preserves_redo() {
+    let mut ctx = load_ctx(&[
+        "static/markdown.js",
+        "static/replay-engine.js",
+        "static/author-core.js",
+    ]);
+
+    let out = eval_value(
+        &mut ctx,
+        r#"(function() {
+            var undo = new TbpAuthorCore.UndoStack(100);
+            var st = { text: '', cursor: 0, selection: null };
+            var trace = [];
+            var recordFlags = [];
+            function applyStep(label, events) {
+                for (var i = 0; i < events.length; i++) {
+                    st = TbpAuthorCore.applyLocal(st, events[i]);
+                }
+                trace.push({ label: label, events: events, state: st });
+            }
+            function textGesture(label, action) {
+                var before = st;
+                var g = TbpAuthorCore.computeGesture(st, action);
+                var recorded = undo.record(before, g.state);
+                recordFlags.push(recorded);
+                applyStep(label, g.events);
+            }
+
+            textGesture('type-hello', { type: 'type', text: 'Hello' });
+            textGesture('type-emoji', { type: 'type', text: ' 🙂' });
+            textGesture('type-world', { type: 'type', text: ' world' });
+            textGesture('select', { type: 'selection', anchor: 0, head: 5 });
+            // Pure selection movement via computeGesture must not alter undo/redo stacks.
+            textGesture('sel-move', { type: 'selection', anchor: 2, head: 8 });
+            textGesture('replace-selection', { type: 'type', text: 'Salut 🎉' });
+            textGesture('paste-more', { type: 'paste', text: '\n\nSecond **paragraphe**' });
+
+            var flags = [];
+            // Undo 4 times.
+            for (var u = 0; u < 4; u++) {
+                var res = undo.undo(st);
+                flags.push({ op: 'undo', nonNull: !!res, cursor: res && res.payload.cursor });
+                if (res) applyStep('undo-' + u, [res.payload]);
+            }
+            // Redo twice.
+            for (var r = 0; r < 2; r++) {
+                var rres = undo.redo(st);
+                flags.push({ op: 'redo', nonNull: !!rres });
+                if (rres) applyStep('redo-' + r, [rres.payload]);
+            }
+            // Undo once more, then perform a pure selection change: redo must survive.
+            var u5 = undo.undo(st);
+            applyStep('undo-extra', [u5.payload]);
+            var selBefore = st;
+            var sg = TbpAuthorCore.computeGesture(st, { type: 'selection', anchor: 0, head: 3 });
+            var selRecorded = undo.record(selBefore, sg.state);
+            applyStep('pure-selection', sg.events);
+            var redoAfterSel = undo.redo(st);
+            flags.push({ op: 'redo-after-selection', nonNull: !!redoAfterSel, selRecorded: selRecorded });
+            if (redoAfterSel) applyStep('redo-after-selection', [redoAfterSel.payload]);
+
+            // A fresh text edit must clear the redo stack.
+            textGesture('fresh-edit', { type: 'type', text: '!' });
+            var redoAfterEdit = undo.redo(st);
+            flags.push({ op: 'redo-after-fresh-edit', nonNull: !!redoAfterEdit });
+
+            return { trace: trace, flags: flags, undoLeft: undo.undoStack.length, redoLeft: undo.redoStack.length };
+        })()"#,
+    );
+
+    assert_trace_matches_rust(out["trace"].as_array().unwrap(), "undo/redo trace");
+
+    let flags = out["flags"].as_array().unwrap();
+    for f in &flags[0..6] {
+        assert_eq!(f["nonNull"], json!(true), "unexpected empty undo/redo: {f}");
+    }
+    assert_eq!(flags[6]["op"], json!("redo-after-selection"));
+    assert_eq!(
+        flags[6]["nonNull"],
+        json!(true),
+        "pure selection must not clear redo"
+    );
+    assert_eq!(
+        flags[6]["selRecorded"],
+        json!(false),
+        "pure selection not pushed onto undo stack"
+    );
+    assert_eq!(flags[7]["op"], json!("redo-after-fresh-edit"));
+    assert_eq!(
+        flags[7]["nonNull"],
+        json!(false),
+        "fresh text edit must clear redo stack"
+    );
+}
+
+#[test]
+fn author_core_gauges_target_counts_and_degraded_health_thresholds() {
+    let mut ctx = load_ctx(&[
+        "static/markdown.js",
+        "static/replay-engine.js",
+        "static/author-core.js",
+    ]);
+
+    let count_texts = [
+        "a\u{00A0}b\u{202F}c\u{FEFF}d\u{2003}e\nf  g",
+        "🙂 🙂🎉",
+        "  \t\n",
+        "",
+        "lorem ipsum dolor",
+    ];
+    let ws_points: Vec<u32> = vec![
+        0x09, 0x0a, 0x0d, 0x0e, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x200a, 0x200b, 0x2028, 0x2029,
+        0x202a, 0x202f, 0x205f, 0x3000, 0xfeff,
+    ];
+    let texts_json = serde_json::to_string(&count_texts).unwrap();
+    let ws_json = serde_json::to_string(&ws_points).unwrap();
+
+    let out = eval_value(
+        &mut ctx,
+        &format!(
+            r#"(function() {{
+                var texts = {texts_json};
+                var wsCps = {ws_json};
+                var counts = [];
+                for (var i = 0; i < texts.length; i++) {{
+                    counts.push({{
+                        words: TbpAuthorCore.countSplitWords(texts[i]),
+                        nonWs: TbpAuthorCore.countNonWhitespaceCodePoints(texts[i])
+                    }});
+                }}
+                var wsFlags = wsCps.map(function(cp) {{ return TbpAuthorCore.isWsCodePoint(cp); }});
+
+                function tg(opts) {{ return TbpAuthorCore.targetGaugeState(opts); }}
+                var base = {{ kind: 'words', targetValue: 1000, plannedDurationMs: 100000, elapsedMs: 10000 }};
+                function withA(a) {{
+                    var o = {{ kind: base.kind, targetValue: base.targetValue, plannedDurationMs: base.plannedDurationMs, elapsedMs: base.elapsedMs, achieved: a }};
+                    return tg(o);
+                }}
+                var g100 = withA(100), g101 = withA(101), g99 = withA(99), g80 = withA(80), g79 = withA(79);
+                var redCurve = [799, 700, 500, 100].map(function(a) {{
+                    return tg({{ kind: 'words', targetValue: 10000, plannedDurationMs: 100000, elapsedMs: 10000, achieved: a }}).intensity;
+                }});
+                var charsT = tg({{ kind: 'characters', targetValue: 100, text: 'a **b**\u00A0c🙂' }});
+                var wordsT = tg({{ kind: 'words', targetValue: 10, text: 'a\u00A0b\u202Fc' }});
+                var disabledT = tg({{ kind: 'words', targetValue: 0, text: 'abc' }});
+
+                function time(el, dur, mandatory) {{
+                    return TbpAuthorCore.timeGaugeState({{ elapsedMs: el, plannedDurationMs: dur, endAtScheduledTime: mandatory }});
+                }}
+                var tBefore = time(50000, 100000, false);
+                var tAtEnd = time(100000, 100000, false);
+                var tLate = [101000, 150000, 300000, 600000].map(function(el) {{ return time(el, 100000, false); }});
+                var tLateMandatory = time(150000, 100000, true);
+                var tNoDur = time(50000, null, false);
+
+                // Degraded health tracker scenarios.
+                var slow1 = new TbpAuthorCore.DegradedTracker();
+                var s1a = slow1.recordAck(900, 1000);
+                var s1b = slow1.recordAck(900, 2000); // 2 slow within 3s window -> still false
+
+                var winTracker = new TbpAuthorCore.DegradedTracker();
+                var w1 = winTracker.recordAck(900, 0);
+                var w2 = winTracker.recordAck(900, 3500); // 2 slow spanning >=3s window -> true
+
+                var d3 = new TbpAuthorCore.DegradedTracker();
+                d3.recordAck(900, 0);
+                d3.recordAck(900, 100);
+                var d3Third = d3.recordAck(900, 200);
+                // Medium acks do not clear degraded and do not advance recovery.
+                var med1 = d3.recordAck(350, 1000);
+                var med2 = d3.recordAck(350, 8000);
+                // Healthy acks clear only after recoveryMs (10s) of sustained health.
+                var hStart = d3.recordAck(100, 20000);
+                var hMid = d3.recordAck(100, 29999);
+                var hDone = d3.recordAck(100, 30000); // now - goodSinceMs == recoveryMs -> recovered
+
+                // Medium ack during recovery resets the recovery window.
+                var d4 = new TbpAuthorCore.DegradedTracker();
+                d4.recordDisconnect();
+                d4.recordAck(100, 1000); // goodSinceMs = 1000
+                var medReset = d4.recordAck(350, 5000); // still degraded, goodSinceMs = null
+                var afterResetEarly = d4.recordAck(100, 12000); // restarts goodSinceMs = 12000 -> still degraded
+                var afterResetDone = d4.recordAck(100, 22000); // 22000 - 12000 == 10000 -> recovered
+
+                var fTracker = new TbpAuthorCore.DegradedTracker();
+                fTracker.recordFailure(0);
+                fTracker.recordFailure(10);
+                var fThird = fTracker.recordFailure(20);
+
+                var discTracker = new TbpAuthorCore.DegradedTracker();
+                var disc = discTracker.recordDisconnect();
+
+                return {{
+                    counts: counts, wsFlags: wsFlags,
+                    g100: g100, g101: g101, g99: g99, g80: g80, g79: g79,
+                    redCurve: redCurve, charsT: charsT, wordsT: wordsT, disabledT: disabledT,
+                    tBefore: tBefore, tAtEnd: tAtEnd, tLate: tLate, tLateMandatory: tLateMandatory, tNoDur: tNoDur,
+                    health: {{
+                        s1a: s1a, s1b: s1b, w1: w1, w2: w2, d3Third: d3Third,
+                        med1: med1, med2: med2, hStart: hStart, hMid: hMid, hDone: hDone,
+                        medReset: medReset, afterResetEarly: afterResetEarly, afterResetDone: afterResetDone,
+                        fThird: fThird, disc: disc
+                    }}
+                }};
+            }})()"#
+        ),
+    );
+
+    for (i, c) in out["counts"].as_array().unwrap().iter().enumerate() {
+        let s = count_texts[i];
+        assert_eq!(
+            c["words"].as_u64().unwrap(),
+            s.split_whitespace().count() as u64,
+            "word count mismatch for {s:?}"
+        );
+        assert_eq!(
+            c["nonWs"].as_u64().unwrap(),
+            s.chars().filter(|ch| !ch.is_whitespace()).count() as u64,
+            "non-whitespace count mismatch for {s:?}"
+        );
+    }
+    for (i, f) in out["wsFlags"].as_array().unwrap().iter().enumerate() {
+        let ch = char::from_u32(ws_points[i]).unwrap();
+        assert_eq!(
+            f.as_bool().unwrap(),
+            ch.is_whitespace(),
+            "isWsCodePoint mismatch for U+{:04X}",
+            ws_points[i]
+        );
+    }
+
+    assert_eq!(out["g100"]["level"], json!("green"));
+    assert_eq!(out["g101"]["level"], json!("green"));
+    assert_eq!(out["g99"]["level"], json!("orange"));
+    assert_eq!(
+        out["g80"]["level"],
+        json!("orange"),
+        "2% deficit boundary is orange"
+    );
+    assert_eq!(out["g80"]["deficit"], json!(20));
+    assert_eq!(
+        out["g79"]["level"],
+        json!("red"),
+        "just over 2% deficit is red"
+    );
+    assert_eq!(out["g79"]["deficit"], json!(21));
+
+    let red_curve: Vec<f64> = out["redCurve"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    for w in red_curve.windows(2) {
+        assert!(
+            w[1] > w[0],
+            "red intensity must strictly increase: {red_curve:?}"
+        );
+    }
+
+    assert_eq!(out["charsT"]["achieved"], json!(8));
+    assert_eq!(
+        out["charsT"]["achieved"].as_i64().unwrap(),
+        crate::performance::TargetKind::Characters.count_achieved("a **b**\u{00A0}c🙂")
+    );
+    assert_eq!(out["wordsT"]["achieved"], json!(3));
+    assert_eq!(out["disabledT"]["enabled"], json!(false));
+    assert_eq!(out["disabledT"]["level"], json!("none"));
+
+    assert_ne!(out["tBefore"]["level"], json!("red"));
+    assert_ne!(out["tAtEnd"]["level"], json!("red"));
+    let t_late = out["tLate"].as_array().unwrap();
+    let mut prev_int = 0.0;
+    for tl in t_late {
+        assert_eq!(tl["level"], json!("red"));
+        let inten = tl["intensity"].as_f64().unwrap();
+        assert!(
+            inten > prev_int,
+            "time red intensity must strictly increase"
+        );
+        prev_int = inten;
+    }
+    assert_ne!(out["tLateMandatory"]["level"], json!("red"));
+    assert_eq!(out["tNoDur"]["enabled"], json!(false));
+
+    let h = &out["health"];
+    for k in ["s1a", "s1b", "w1"] {
+        assert_eq!(h[k], json!(false), "health[{k}] expected false: {h}");
+    }
+    for k in [
+        "w2",
+        "d3Third",
+        "med1",
+        "med2",
+        "hStart",
+        "hMid",
+        "medReset",
+        "afterResetEarly",
+        "fThird",
+        "disc",
+    ] {
+        assert_eq!(
+            h[k],
+            json!(true),
+            "health[{k}] expected true (still degraded): {h}"
+        );
+    }
+    for k in ["hDone", "afterResetDone"] {
+        assert_eq!(
+            h[k],
+            json!(false),
+            "health[{k}] expected false (recovered): {h}"
+        );
+    }
+}

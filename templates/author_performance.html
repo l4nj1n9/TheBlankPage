@@ -3,114 +3,110 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Author - {{ title }}</title>
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+    <title>{{ title }} · Live</title>
     <link rel="stylesheet" href="/static/author.css" />
   </head>
-  <body>
-    <header class="site-header">
-      <div class="wrap">
-        <a class="brand" href="/">The Blank Page</a>
-      </div>
-    </header>
-    <main class="wrap">
-      <div class="editor-meta" aria-label="Performance">
-        <span><strong>{{ title }}</strong></span>
-        <span>Status: <strong id="session-status">{{ status }}</strong></span>
-        <span>Published: <strong>{{ published }}</strong></span>
-        <span id="timer" class="muted"></span>
-        <span id="target-progress" class="muted"></span>
-        <span id="spectators" class="muted"></span>
-      </div>
-      <div class="editor-meta" aria-label="Editor status">
-        <span>Words: <strong id="word-count">0</strong></span>
-        <span>Characters: <strong id="char-count">0</strong></span>
-        <span class="status" id="status">Loading editor…</span>
-      </div>
+  <body class="live-author-body">
+    <section id="start-screen" class="start-screen" aria-label="Start performance"{% if status == "active" %} hidden{% endif %}>
+      <button type="button" id="start-button" class="start-button">Start</button>
+    </section>
 
-      <div id="editor" data-log-id="{{ log_id }}" data-performance-id="{{ performance_id }}" data-performance-status="{{ status }}" data-target-type="{{ target_kind }}" data-target-value="{{ target_value }}" data-start-at="{{ planned_start_at }}" data-end-at="" data-end-mandatory="{{ end_at_scheduled_time }}" data-show-spectator-count="{{ show_spectator_count }}" aria-label="Writing editor"></div>
-
-      {% if status == "completed" %}
-      <section aria-label="Past performance visibility controls" style="margin:1rem 0;padding:1rem;border:1px solid #d8d2c4;border-radius:6px;">
-        <h2 style="margin-top:0;font-size:1.1rem;">Past performance visibility (independent controls)</h2>
-        <p class="muted">Final text and public replay are controlled independently: unpublishing the final text does not disable replay, and disabling replay does not unpublish the final text. Unpublishing the performance itself hides everything from anonymous visitors.</p>
-        <div class="editor-actions">
-          <span>Final text publicly readable: <strong>{% if final_text_published %}yes{% else %}no{% endif %}</strong></span>
-          <form method="post" action="/author/performances/{{ performance_id }}/final-text-visibility" style="display:inline">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="enabled" value="{% if final_text_published %}false{% else %}true{% endif %}" />
-            <button type="submit">{% if final_text_published %}Unpublish final text{% else %}Publish final text{% endif %}</button>
-          </form>
-          <span>Public replay: <strong>{% if replay_public %}enabled{% else %}disabled{% endif %}</strong></span>
-          <form method="post" action="/author/performances/{{ performance_id }}/replay-visibility" style="display:inline">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="enabled" value="{% if replay_public %}false{% else %}true{% endif %}" />
-            <button type="submit">{% if replay_public %}Disable public replay{% else %}Enable public replay{% endif %}</button>
-          </form>
+    <div id="live-workspace"{% if status != "active" %} hidden{% endif %}>
+      <header class="live-header" aria-label="Live performance controls">
+        <div class="header-group">
+          <button type="button" id="end-button" title="End the performance (confirmation required)">End</button>
+          <span id="connection-status" class="header-status" data-connected="false">Connecting…</span>
+          <span id="save-status" class="header-status" data-saved="false">Unsaved: 0</span>
         </div>
-      </section>
-      {% endif %}
 
-      <div class="editor-actions">
-        <button type="button" id="export-log">Export event log (JSON)</button>
-        <button type="button" id="clear-draft">Clear local draft</button>
-        <span id="start-warning" class="muted" style="color:#8a2d2d;"></span>
-        <form method="post" id="start-form" action="/author/performances/{{ performance_id }}/start" style="display:none"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/end" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">End</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/publish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Publish</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/unpublish" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Unpublish</button></form>
-        <form method="post" action="/author/performances/{{ performance_id }}/cancel" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><input type="text" name="cancel_message" placeholder="Cancel message (optional)" /><button type="submit">Cancel</button></form>
-        {% if status == "scheduled" %}
-        <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline" onsubmit="return confirm('People may already have been informed about this scheduled performance. Move it to the trash?')">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <input type="hidden" name="confirm_informed" value="true" />
-          <button type="submit" title="People may already have been informed; confirm before moving to trash">Trash (people may be informed)</button>
-        </form>
-        {% else %}
-        <form method="post" action="/author/performances/{{ performance_id }}/trash" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Trash</button></form>
-        {% endif %}
-        <form method="post" action="/author/performances/{{ performance_id }}/restore" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Restore</button></form>
-        {% if status == "trashed" %}<form method="post" action="/author/performances/{{ performance_id }}/purge" style="display:inline" onsubmit="return confirm('Permanently delete this performance? This cannot be undone.')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}" /><button type="submit">Delete permanently</button></form>{% endif %}
-        <a class="muted" href="/performances/{{ performance_id }}">Public page</a>
-        <a class="muted" href="/replay?log_id={{ log_id }}">Replay</a>
-        {% if text_id != "" %}<a class="muted" href="/author/texts/{{ text_id }}">Linked text</a>{% endif %}
-        <span class="muted">Log: {{ log_id }}</span>
+        <div class="gauges" role="group" aria-label="Performance gauges">
+          <div id="gauge-target" class="gauge" data-level="none" title="Writing target: words = whitespace-separated tokens of canonical text; characters = non-whitespace Unicode code points of canonical text">
+            <span id="gauge-target-fill" class="gauge-fill"></span>
+            <span id="gauge-target-label" class="gauge-label">0</span>
+          </div>
+          <div id="gauge-time" class="gauge" data-level="none" title="Time against scheduled duration">
+            <span id="gauge-time-fill" class="gauge-fill"></span>
+            <span id="gauge-time-label" class="gauge-label">00:00</span>
+          </div>
+          <div id="gauge-stats" class="gauge gauge-stats" title="SEC counts rendered text (Markdown delimiters excluded, line breaks included) as Unicode code points; spaces means all Unicode whitespace">
+            <span class="gauge-label">
+              <span title="Words in rendered text (SEC words)">Words <strong id="stat-words">0</strong></span>
+              <span title="SEC characters without Unicode whitespace">SEC <strong id="stat-chars">0</strong></span>
+              <span title="Concurrent spectators · unique spectators since performance start">Live <strong id="stat-concurrent">0</strong> · All <strong id="stat-unique">0</strong></span>
+            </span>
+          </div>
+        </div>
+
+        <div class="gauge-toggles" role="group" aria-label="Gauge visibility">
+          <label title="Show or hide target gauge"><input type="checkbox" id="toggle-gauge-target" checked /> Target</label>
+          <label title="Show or hide time gauge"><input type="checkbox" id="toggle-gauge-time" checked /> Time</label>
+          <label title="Show or hide live statistics"><input type="checkbox" id="toggle-gauge-stats" checked /> Stats</label>
+          <button type="button" id="toggle-all-gauges" aria-pressed="false">Hide gauges</button>
+        </div>
+
+        <div class="header-spacer"></div>
+
+        <details class="header-help">
+          <summary>Notes</summary>
+          <div class="header-help-body">
+            <p><strong>Counts:</strong> target gauges use the canonical Markdown source (words = whitespace-separated tokens; characters = non-whitespace Unicode code points). SEC statistics count rendered text (Markdown delimiters removed, line breaks included) as Unicode code points, with and without Unicode whitespace.</p>
+            <p><strong>Input limitations (v1):</strong> IME/composition input is out of scope in v1; draft non-Western IME text in a plain-text editor and paste it here if needed. Browser spell-check and autocorrection are disabled.</p>
+          </div>
+        </details>
+
+        <div id="degraded-warning" class="degraded-warning" role="status" hidden>Connection is unstable (slow acknowledgements). Consider ending the performance; you can keep writing while it stays connected.</div>
+      </header>
+
+      <main class="live-main">
+        <div id="editor-wrap" class="editor-wrap">
+          <div id="editor" class="editor-surface"
+            data-log-id="{{ log_id }}"
+            data-performance-id="{{ performance_id }}"
+            data-performance-status="{{ status }}"
+            data-target-type="{{ target_kind }}"
+            data-target-value="{{ target_value }}"
+            data-start-at="{{ planned_start_at }}"
+            data-planned-duration-seconds="{{ planned_duration_seconds }}"
+            data-end-mandatory="{% if end_at_scheduled_time %}true{% else %}false{% endif %}"
+            data-show-spectator-count="{% if show_spectator_count %}true{% else %}false{% endif %}"
+            data-actual-started-at="{{ actual_started_at }}"
+            data-server-now-ms="{{ server_now_ms }}">
+            <div id="editor-display" class="editor-display" aria-hidden="true"></div>
+            <textarea id="editor-input" class="editor-input" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" wrap="soft" aria-label="Writing editor" readonly></textarea>
+          </div>
+        </div>
+      </main>
+
+      <div class="status-banners" aria-live="polite">
+        <div id="offline-banner" class="offline-banner" role="alert" hidden>Disconnected — editing is disabled until reconnection. The performance continues on the server.</div>
+        <div id="sync-banner" class="sync-banner" role="status" hidden>Synchronizing with the server event log…</div>
       </div>
-    </main>
+    </div>
+
+    <div id="live-notice" class="live-notice" role="status" hidden></div>
+
+    <section id="completion-screen" class="completion-screen" hidden aria-live="polite">
+      <h1 id="completion-heading" class="completion-heading">Congratulations on completing this performance!</h1>
+      <p id="completion-subtitle" class="completion-subtitle"></p>
+      <dl class="completion-stats">
+        <div><dt>Duration</dt><dd id="final-duration">00:00</dd></div>
+        <div><dt>Words (SEC)</dt><dd id="final-words">0</dd></div>
+        <div><dt>SEC characters</dt><dd id="final-chars">0</dd></div>
+        <div id="final-spectators-row" hidden><dt>Spectators</dt><dd id="final-spectators">0</dd></div>
+      </dl>
+      <p class="sec-note">SEC counts rendered text (Markdown delimiters excluded, line breaks included) as Unicode code points; “without spaces” excludes all Unicode whitespace. Target character gauges count non-whitespace Unicode code points of the canonical Markdown source.</p>
+      <div class="completion-actions">
+        <button type="button" id="close-window-button">Close window</button>
+        <a id="completion-dashboard-link" href="/author">Back to author dashboard</a>
+      </div>
+    </section>
+
+    <noscript><p class="noscript-note">JavaScript is required for live authoring.</p></noscript>
+
+    <script src="/static/markdown.js"></script>
+    <script src="/static/replay-engine.js"></script>
+    <script src="/static/author-core.js"></script>
     <script src="/static/author.js"></script>
-    <script>
-    (() => {
-      const startForm = document.getElementById('start-form');
-      const warning = document.getElementById('start-warning');
-      const status = document.getElementById('session-status')?.textContent?.trim();
-      const startAt = document.getElementById('editor')?.dataset.startAt;
-      if (!startForm) return;
-      if (['active','completed','cancelled','trashed'].includes(status)) { startForm.style.display='none'; return; }
-      let bigGap = false;
-      if (startAt) {
-        const planned = Date.parse(startAt);
-        if (!Number.isNaN(planned)) {
-          const diffMin = Math.round(Math.abs(Date.now() - planned) / 60000);
-          if (diffMin > 15) {
-            bigGap = true;
-            const msg = 'Planned start is ' + diffMin + ' min away from now.';
-            if (warning) warning.textContent = msg;
-            startForm.style.display = 'inline';
-            const btn = document.createElement('button');
-            btn.type = 'submit';
-            btn.className = 'btn-primary';
-            btn.textContent = 'Confirm start now';
-            startForm.appendChild(btn);
-            startForm.addEventListener('submit', (e) => {
-              if (!confirm(msg + '\n\nStart this performance now?')) e.preventDefault();
-            });
-          }
-        }
-      }
-      // Session starts when author connects to it (auto-start if gap is acceptable).
-      if (!bigGap && ['scheduled','draft'].includes(status)) {
-        startForm.submit();
-      }
-    })();
-    </script>
   </body>
 </html>
