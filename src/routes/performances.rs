@@ -14,6 +14,7 @@ use serde::Deserialize;
 struct NewPerformanceTemplate {
     title: &'static str,
     texts: Vec<TextOption>,
+    suggested_title: String,
     csrf_token: String,
     show_repo_link: bool,
     timezone_name: String,
@@ -22,11 +23,18 @@ struct NewPerformanceTemplate {
 struct TextOption {
     id: String,
     label: String,
+    selected: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct NewPerformanceQuery {
+    pub text_id: Option<String>,
 }
 
 pub async fn new_performance_page(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<NewPerformanceQuery>,
 ) -> Response {
     if let Err(r) = crate::auth::check_auth(&state, &headers).await {
         return r;
@@ -35,6 +43,10 @@ pub async fn new_performance_page(
         crate::auth::csrf_from_cookie(&headers).unwrap_or_else(crate::auth::generate_csrf_token);
 
     // Text picker (E2): allow linking to an existing text, or auto-create.
+    // Only non-deleted texts from non-deleted works are selectable; preselect
+    // `?text_id=` only when it resolves to one of them.
+    let requested_text_id = q.text_id.unwrap_or_default();
+    let mut suggested_title = String::new();
     let mut texts = Vec::new();
     if let Ok(works) = crate::editorial_store::list_works(&state.db, false).await {
         for w in works {
@@ -42,9 +54,14 @@ pub async fn new_performance_page(
                 crate::editorial_store::list_texts_for_work(&state.db, &w.id, false).await
             {
                 for t in ts {
+                    let selected = !requested_text_id.is_empty() && t.id == requested_text_id;
+                    if selected {
+                        suggested_title = t.title.clone();
+                    }
                     texts.push(TextOption {
                         id: t.id,
                         label: format!("{} / {}", w.title, t.title),
+                        selected,
                     });
                 }
             }
@@ -64,6 +81,7 @@ pub async fn new_performance_page(
             NewPerformanceTemplate {
                 title: "New performance",
                 texts,
+                suggested_title,
                 csrf_token: csrf,
                 show_repo_link: crate::routes::settings::show_repo_link(&state.db).await,
                 timezone_name: crate::tz::load_site_timezone(&state.db).await.name.clone(),

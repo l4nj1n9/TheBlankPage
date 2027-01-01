@@ -8067,4 +8067,101 @@ mod tests {
         .unwrap();
         assert_eq!(flag, 1);
     }
+
+    #[tokio::test]
+    async fn new_performance_prefills_from_live_text_and_text_page_offers_scheduling() {
+        let state = test_state().await;
+        crate::auth::create_author(&state.db, "alice", "secret-pass", "a@b.c", "Alice", "Site")
+            .await
+            .unwrap();
+        let author_id: String = sqlx::query_scalar("SELECT id FROM author LIMIT 1")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        let token = crate::auth::create_session(&state.db, &author_id)
+            .await
+            .unwrap();
+        let csrf = crate::auth::generate_csrf_token();
+
+        let work = crate::editorial_store::create_work(
+            &state.db,
+            "Novel",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let text = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Midnight Draft",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        let trashed_text = crate::editorial_store::create_text(
+            &state.db,
+            &work.id,
+            "Trashed Draft",
+            "",
+            crate::editorial::Visibility::Private,
+        )
+        .await
+        .unwrap();
+        crate::editorial_store::trash_text(&state.db, &trashed_text.id)
+            .await
+            .unwrap();
+
+        let app = test_router(state.clone());
+        let fetch_html = |uri: String| {
+            let app = app.clone();
+            let token = token.clone();
+            let csrf = csrf.clone();
+            async move {
+                let res = app
+                    .oneshot(form_request("GET", &uri, "", Some(&token), Some(&csrf)))
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK, "uri {uri}");
+                let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                String::from_utf8(bytes.to_vec()).unwrap()
+            }
+        };
+
+        // Preselected live text: option marked selected and title prefilled.
+        let html = fetch_html(format!("/performances/new?text_id={}", text.id)).await;
+        assert!(
+            html.contains(&format!("<option value=\"{}\" selected>", text.id)),
+            "expected preselected option in {html}"
+        );
+        assert!(html.contains("placeholder=\"Performance title\" value=\"Midnight Draft\""));
+
+        // No query: nothing preselected, empty title.
+        let plain = fetch_html("/performances/new".to_string()).await;
+        assert!(!plain.contains(&format!("<option value=\"{}\" selected>", text.id)));
+        assert!(plain.contains("placeholder=\"Performance title\" value=\"\""));
+
+        // Unknown or trashed text_id: never preselected, title not prefilled.
+        for bad_uri in [
+            "/performances/new?text_id=00000000-0000-0000-0000-000000000000".to_string(),
+            format!("/performances/new?text_id={}", trashed_text.id),
+        ] {
+            let h = fetch_html(bad_uri).await;
+            assert!(
+                !h.contains(" selected>"),
+                "unexpected selected option in {h}"
+            );
+            assert!(h.contains("placeholder=\"Performance title\" value=\"\""));
+        }
+
+        // Author text page links to the prefilled configuration screen.
+        let t_html = fetch_html(format!("/author/texts/{}", text.id)).await;
+        assert!(
+            t_html.contains(&format!("href=\"/performances/new?text_id={}\"", text.id)),
+            "expected schedule link on text page"
+        );
+    }
 }

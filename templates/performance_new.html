@@ -12,7 +12,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div class="field">
       <label for="title">Title <span class="req">*</span></label>
-      <input id="title" type="text" name="title" required placeholder="Performance title" />
+      <input id="title" type="text" name="title" required placeholder="Performance title" value="{{ suggested_title }}" />
     </div>
 
     <div class="field">
@@ -25,7 +25,7 @@
       <select id="text_id" name="text_id">
         <option value="">Create a new text automatically</option>
         {% for t in texts %}
-        <option value="{{ t.id }}">{{ t.label }}</option>
+        <option value="{{ t.id }}" {% if t.selected %}selected{% endif %}>{{ t.label }}</option>
         {% endfor %}
       </select>
       <p class="help">A performance concerns one text. You can link an existing text or let the platform create one.</p>
